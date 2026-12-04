@@ -112,9 +112,9 @@
 
 <div align="center">
 
-<a href="docs/images/wechat-group.jpg"><img src="https://cdn.jsdelivr.net/gh/robbinpanda/TeacherDB@6ec7e22512a540336b9bbe77fc3a5cfa063dcc54/docs/images/wechat-group.jpg" alt="TeacherDB 使用反馈交流群微信二维码" width="280"></a>
+<a href="docs/images/wechat-group.jpg"><img src="https://cdn.jsdelivr.net/gh/robbinpanda/TeacherDB@53d0fe67d605557402b99d06c6fb3c1d9f379525/docs/images/wechat-group.jpg" alt="TeacherDB 使用反馈交流群微信二维码" width="280"></a>
 
-<sub>本期群二维码有效至 <b>2026 年 12 月 1 日</b>前；如已过期，欢迎在 <a href="https://github.com/robbinpanda/TeacherDB/issues">GitHub Issues</a> 留言获取新码。</sub>
+<sub>本期群二维码在 <b>2026 年 12 月 11 日</b>前有效。如已过期，欢迎在 <a href="https://github.com/robbinpanda/TeacherDB/issues">GitHub Issues</a> 留言获取新码。</sub>
 
 </div>
 
