@@ -1,10 +1,12 @@
 import { getSqlite, sqliteTransaction } from "../../db";
 import { ensureDatabase } from "../../db/bootstrap";
-import { getFile } from "../../lib/file-storage";
+import { getFile, resolveStorageKey } from "../../lib/file-storage";
+import { fork } from "node:child_process";
+import { on } from "node:events";
 import { enqueueDocumentExtraction } from "../../lib/extraction-queue";
 import { ModelConfigurationError, resolveModelProfile } from "../../lib/model-profiles";
 import { now } from "../../lib/server";
-import { readProcessorEvents } from "../contracts/processor";
+import { processorEvent, readProcessorEvents } from "../contracts/processor";
 import { result } from "../core/result";
 import { uploadDocumentPage } from "./document-pages";
 import { isWordDocument } from "../../lib/word-mime";
@@ -21,14 +23,16 @@ export function processorConfigured() { return Boolean(process.env.JIANTI_DOCUME
 
 export async function enqueueDocumentPreparation(ownerId: string, documentId: string, profileId?: string) {
   await ensureDatabase();
-  if (!processorConfigured()) return result({ error: "未启用后台 PDF 分页，请重新上传同一 PDF 由浏览器补齐页面", code: "processor_unavailable" }, { status: 503 });
   return sqliteTransaction(sqlite => {
-    const document = sqlite.prepare("SELECT original_key, source_removed_at, status FROM documents WHERE id=? AND owner_id=?")
-      .get(documentId, ownerId) as { original_key: string | null; source_removed_at: string | null; status: string } | undefined;
+    const document = sqlite.prepare("SELECT original_key, mime_type, source_removed_at, status FROM documents WHERE id=? AND owner_id=?")
+      .get(documentId, ownerId) as { original_key: string | null; mime_type: string; source_removed_at: string | null; status: string } | undefined;
     if (!document || !document.original_key || document.source_removed_at) return result({ error: "原卷不存在" }, { status: 404 });
+    if (!processorConfigured() && document.mime_type !== "application/pdf") {
+      return result({ error: "请使用 npm run local:python 启动 Word 处理服务。", retryable: false }, { status: 503 });
+    }
     if (document.status === "complete") return result({ preparationQueued: false, status: "complete" });
     // Avoid two writers (PDF preparation and model extraction) changing the source.
-    if (sqlite.prepare("SELECT 1 FROM document_jobs WHERE document_id=? AND status IN ('queued','processing','retry_wait')").get(documentId)) {
+    if (sqlite.prepare("SELECT 1 FROM document_jobs WHERE document_id=? AND status IN ('queued','processing','retry_wait','paused')").get(documentId)) {
       return result({ error: "原卷正在识别，请等待当前任务结束", code: "document_busy" }, { status: 409 });
     }
     sqlite.prepare(`INSERT INTO document_preparations (document_id, owner_id, profile_id, status, updated_at)
@@ -50,13 +54,58 @@ export function getDocumentPreparation(ownerId: string, documentId: string) {
 export function listDocumentPreparations(ownerId: string) {
   return getSqlite().prepare(`SELECT p.document_id AS documentId, p.status, p.completed_pages AS completedPages,
     d.page_count AS pageCount, p.last_error AS lastError FROM document_preparations p
-    JOIN documents d ON d.id=p.document_id WHERE p.owner_id=? ORDER BY p.updated_at DESC LIMIT 100`).all(ownerId);
+    JOIN documents d ON d.id=p.document_id WHERE p.owner_id=? AND d.source_removed_at IS NULL ORDER BY p.updated_at DESC LIMIT 100`).all(ownerId);
 }
 
 function owned(job: Preparation) {
   return Boolean(getSqlite().prepare(`SELECT 1 FROM document_preparations p JOIN documents d ON d.id=p.document_id
     WHERE p.document_id=? AND p.owner_id=? AND p.lease_owner=? AND p.status='processing'
     AND p.lease_expires_at>? AND d.source_removed_at IS NULL`).get(job.document_id, job.owner_id, job.lease_owner, now()));
+}
+
+async function* localPdfEvents(job: Preparation, signal: AbortSignal) {
+  const child = fork(new URL("./pdf-fallback.ts", import.meta.url), [resolveStorageKey(job.original_key)], {
+    execArgv: ["--experimental-strip-types"],
+  });
+  try {
+    for await (const [message] of on(child, "message", { signal, close: ["exit"] })) {
+      const event = processorEvent.parse(message);
+      if (event.type === "error") throw new PreparationFailure(event.error, false);
+      yield event;
+      if (event.type === "complete") return;
+      child.send("next");
+    }
+    throw new PreparationFailure("后台分页进程意外退出，请检查可用内存，或使用 npm run local:python。", false);
+  } catch (error) {
+    if (signal.aborted) throw new PreparationFailure("后台分页已超时或停止，请拆分文件后重试。", false);
+    throw error;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+}
+
+async function* prepareEvents(job: Preparation, signal: AbortSignal) {
+  if (!processorConfigured()) {
+    if (job.mime_type !== "application/pdf") throw new PreparationFailure("请使用 npm run local:python 启动 Word 处理服务。", false);
+    yield* localPdfEvents(job, signal);
+    return;
+  }
+  const endpoint = new URL("/v1/pdf/pages", process.env.JIANTI_DOCUMENT_PROCESSOR_URL);
+  if (!["http:", "https:"].includes(endpoint.protocol)) throw new Error("PDF 处理服务地址必须是 HTTP(S)");
+  const token = process.env.JIANTI_PROCESSOR_TOKEN ?? "";
+  if (token.length < 32) throw new Error("PDF 处理服务密钥至少需要 32 个字符");
+  let bytes: Uint8Array<ArrayBuffer> = new Uint8Array(await getFile(job.original_key));
+  if (isWordDocument(job.mime_type)) {
+    try { bytes = await prepareWordDocument(job.document_id, bytes, job.mime_type ?? "", signal); }
+    catch (error) { if (error instanceof WordImportError) throw new PreparationFailure(error.message, error.retryable); throw error; }
+    if (!owned(job)) throw new Error("PDF 分页任务租约已失效");
+  }
+  const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/pdf", "x-processor-token": token }, body: bytes, signal });
+  if (!response.ok || !response.body) {
+    const error = await response.json().catch(() => ({})) as { error?: string };
+    throw new PreparationFailure(error.error ?? `PDF 处理服务返回 HTTP ${response.status}`, response.status >= 500 || response.status === 429);
+  }
+  yield* readProcessorEvents(response.body);
 }
 
 async function processPreparation(job: Preparation) {
@@ -69,28 +118,11 @@ async function processPreparation(job: Preparation) {
     } catch (error) { console.error("[worker] PDF lease renewal failed", error); controller.abort(); }
   }, Math.min(25000, Math.floor(leaseMs / 3)));
   try {
-    const endpoint = new URL("/v1/pdf/pages", process.env.JIANTI_DOCUMENT_PROCESSOR_URL);
-    if (!["http:", "https:"].includes(endpoint.protocol)) throw new Error("PDF 处理服务地址必须是 HTTP(S)");
-    const token = process.env.JIANTI_PROCESSOR_TOKEN ?? "";
-    if (token.length < 32) throw new Error("PDF 处理服务密钥至少需要 32 个字符");
-    let bytes: Uint8Array<ArrayBuffer> = new Uint8Array(await getFile(job.original_key));
-    if (isWordDocument(job.mime_type)) {
-      // Word papers are read structurally, then typeset to a PDF that the
-      // existing page pipeline and review screens use as the source pages.
-      try { bytes = await prepareWordDocument(job.document_id, bytes, job.mime_type ?? "", controller.signal); }
-      catch (error) { if (error instanceof WordImportError) throw new PreparationFailure(error.message, error.retryable); throw error; }
-      if (!owned(job)) throw new Error("PDF 分页任务租约已失效");
-    }
-    const response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/pdf", "x-processor-token": token },
-      body: bytes, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10 * 60 * 1000)]) });
-    if (!response.ok || !response.body) {
-      const error = await response.json().catch(() => ({})) as { error?: string };
-      throw new PreparationFailure(error.error ?? `PDF 处理服务返回 HTTP ${response.status}`, response.status >= 500 || response.status === 429);
-    }
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10 * 60 * 1000)]);
     let pageCount = 0;
     let received = 0;
     let complete = false;
-    for await (const event of readProcessorEvents(response.body)) {
+    for await (const event of prepareEvents(job, signal)) {
       if (!owned(job)) throw new Error("PDF 分页任务租约已失效");
       if (complete) throw new Error("PDF 处理服务在结束后仍返回页面");
       if (event.type === "error") throw new Error(event.error);
@@ -99,6 +131,10 @@ async function processPreparation(job: Preparation) {
         pageCount = event.pageCount;
         sqliteTransaction(sqlite => {
           if (!owned(job)) throw new Error("PDF 分页任务租约已失效");
+          const declared = sqlite.prepare("SELECT page_count FROM documents WHERE id=? AND owner_id=?").pluck().get(job.document_id, job.owner_id);
+          if (declared && declared !== pageCount && sqlite.prepare("SELECT 1 FROM pages WHERE document_id=?").get(job.document_id)) {
+            throw new PreparationFailure("原卷页数与已有分页不一致，已停止补页，请核对文件。", false);
+          }
           sqlite.prepare("UPDATE documents SET page_count=?, updated_at=? WHERE id=? AND owner_id=?").run(pageCount, now(), job.document_id, job.owner_id);
           sqlite.prepare("UPDATE document_preparations SET completed_pages=0 WHERE document_id=? AND lease_owner=?").run(job.document_id, job.lease_owner);
         });
@@ -148,7 +184,7 @@ async function processPreparation(job: Preparation) {
 }
 
 export async function kickDocumentPreparation() {
-  if (running || !processorConfigured()) return;
+  if (running) return;
   running = true;
   try {
     await ensureDatabase();
@@ -158,7 +194,8 @@ export async function kickDocumentPreparation() {
         lease_expires_at=NULL, last_error='工作进程中断，等待恢复' WHERE status='processing' AND lease_expires_at<=?`).run(timestamp, timestamp);
       const candidate = sqlite.prepare(`SELECT p.*, d.original_key, d.mime_type FROM document_preparations p JOIN documents d ON d.id=p.document_id
         WHERE p.status IN ('queued','retry_wait') AND (p.next_attempt_at IS NULL OR p.next_attempt_at<=?)
-        AND d.source_removed_at IS NULL ORDER BY p.updated_at LIMIT 1`).get(timestamp) as Preparation | undefined;
+        AND d.source_removed_at IS NULL AND (d.mime_type='application/pdf' OR ?=1)
+        ORDER BY p.updated_at LIMIT 1`).get(timestamp, Number(processorConfigured())) as Preparation | undefined;
       if (!candidate) return;
       candidate.lease_owner = crypto.randomUUID(); candidate.attempt++;
       sqlite.prepare("UPDATE document_preparations SET status='processing', attempt=?, lease_owner=?, lease_expires_at=?, updated_at=? WHERE document_id=?")

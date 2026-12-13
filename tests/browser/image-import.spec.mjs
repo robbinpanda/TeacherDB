@@ -16,19 +16,43 @@ test('多图合成一卷，可预览、排序、移除，上传PDF页序正确�
  await dialog.getByLabel('选择试卷图片').setInputFiles(await picture('第三张.png'));
  await expect(dialog.locator('.wb-image-pages li')).toHaveCount(3);await dialog.getByLabel('移除第 2 页',{exact:true}).click();
  await expect(dialog.locator('.wb-image-pages li')).toHaveCount(2);
- let pdf;
+ // WebKit omits file bytes from intercepted multipart requests. Read the
+ // actual queued file that will be used on retry in every browser.
  await page.route('**/api/documents?**',async route=>{
   if(route.request().method()!=='POST')return route.continue();
   const request=route.request(),body=request.postDataBuffer();
   const form=await new Response(body,{headers:{'content-type':request.headers()['content-type']}}).formData();
-  const f=form.get('file');pdf=new Uint8Array(await f.arrayBuffer());
+  const f=form.get('file');
   expect(f.name).toBe('图片导入测试.pdf');expect(form.get('subject')).toBe('数学');
   return route.fulfill({status:400,json:{error:'模拟上传失败以测试恢复'}});
  });
  await dialog.getByRole('button',{name:'开始导入',exact:true}).click();
  await expect(dialog.locator('.wb-upload-tasks')).toContainText('模拟上传失败');
- const task=getDocument({data:pdf});const document=await task.promise;expect(document.numPages).toBe(2);await task.destroy();
+ const saved=await page.evaluate(async()=>{
+  const file=await new Promise((resolve,reject)=>{
+   const open=indexedDB.open('jianti-pending-uploads',1);
+   open.onerror=()=>reject(open.error);
+   open.onsuccess=()=>{
+    const db=open.result, all=db.transaction('files').objectStore('files').getAll();
+    all.onsuccess=()=>resolve(all.result.find(item=>item.fileName==='图片导入测试.pdf')?.file);
+    all.onerror=()=>reject(all.error);
+    db.close();
+   };
+  });
+  return Array.from(new Uint8Array(file instanceof ArrayBuffer ? file : await file.arrayBuffer()));
+ });
+ const task=getDocument({data:new Uint8Array(saved)});const document=await task.promise;expect(document.numPages).toBe(2);await task.destroy();
  await page.reload();await expect(page.getByRole('button',{name:/恢复未完成导入/})).toBeVisible();
+ await page.unroute('**/api/documents?**');
+ const uploaded=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname==='/api/documents');
+ await page.getByRole('button',{name:/恢复未完成导入/}).click();
+ const response=await uploaded;
+ expect(response.ok(),await response.text()).toBeTruthy();
+ await expect(page.getByRole('status')).toContainText('原卷已保存');
+ const {id}=await response.json();
+ const progress=await (await page.request.get(`/api/documents/${id}/progress`)).json();
+ expect(progress.pages).toHaveLength(2);
+ await page.request.delete(`/api/documents/${id}`,{data:{mode:'with_questions'}});
 });
 test('一张长截图自动生成五页，可关闭拆页，坏图片不会清空已选页面',async({page})=>{
  const dialog=await openImages(page);
@@ -42,6 +66,7 @@ test('一张长截图自动生成五页，可关闭拆页，坏图片不会清�
 });
 
 test('图片组卷真实保存原卷与分页，沿用现有题库分类和待配置模型流程',async({page,request})=>{
+ await page.addInitScript(() => { delete window.createImageBitmap; });
  const dialog=await openImages(page);await dialog.getByLabel('试卷名称',{exact:true}).fill('图片组卷真实保存');
  await dialog.getByLabel('选择试卷图片').setInputFiles([await picture('页一.png'),await picture('页二.png','#eee')]);
  await expect(dialog.locator('.wb-image-pages li')).toHaveCount(2);

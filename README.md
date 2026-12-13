@@ -7,7 +7,7 @@
 **把散落在 PDF、Word 试卷和照片里的题目，变成可检索、可复用、可导出原生公式 Word 试卷的个人题库。**
 
 [![Release](https://img.shields.io/badge/version-v0.2-2d6a4f?style=flat-square)](docs/features.md)
-[![Node](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white)](#环境要求)
+[![Node](https://img.shields.io/badge/Node.js-22.13%2B%20%2822.x%29-339933?style=flat-square&logo=node.js&logoColor=white)](#环境要求)
 [![Local-First](https://img.shields.io/badge/Local--First-SQLite-1d4e3b?style=flat-square)](#数据与安全)
 [![Online](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-teacherdb.cn-0f766e?style=flat-square)](https://teacherdb.cn)
 
@@ -15,12 +15,13 @@
 
 [![拣题：教师题库助手](https://cdn.jsdelivr.net/gh/robbinpanda/TeacherDB@3ab7a8f59b875744959f69fca3068dd9e17daf12/public/og-cover.png)](public/og-cover.png)
 
-[快速开始](#快速开始) · [v0.2 重磅更新](#v02-重磅更新) · [实卷演示](#真实使用场景) · [在线体验 teacherdb.cn](#在线体验最新功能与交流群) · [完整功能清单](docs/features.md)
+[快速开始](#快速开始) · [v0.2 重磅更新](#v02-重磅更新) · [实卷演示](#真实使用场景) · [线上版试用与交流群](#线上版试用与交流群) · [完整功能清单](docs/features.md)
 
 </div>
 
-> **想免部署直接体验最新功能？**
-> 访问在线版 **[teacherdb.cn](https://teacherdb.cn)**，抢先体验公共基础题库、知识点 × 方法双轴检索、0–5 小数难度评分、相似题并排推荐、AI 讲义等持续更新的特性。[**扫码加入微信交流群**](#在线体验最新功能与交流群)即可免费领取邀请码注册账号！
+> **TeacherDB 线上版即将开放试用**
+>
+> [TeacherDB 线上版](https://teacherdb.cn)将重点服务**上海地区的高中数学、物理、化学**教学，计划在未来一周（2026 年 12 月 14 日至 20 日）开放试用。[**欢迎扫码进群体验**](#线上版试用与交流群)，和我们聊聊你在选题和组卷时遇到的问题。
 
 ---
 
@@ -34,7 +35,7 @@
 导入 PDF / Word / 照片  →  AI 整卷识题  →  对照原卷审校  →  沉淀个人题库  →  检索 / 变式 / 出周测  →  导出可编辑 Word / PDF
 ```
 
-原卷、页面图、题图、题库和模型密钥全部保存在本机；**AI 负责扛下机械录入，最终入库与排版仍由老师掌控**。
+开源版将原卷、页面图和题库存放在本机。使用外部模型时，识题所需的页面图片、文本等会发送到你配置的模型服务。老师可以逐题校对，再决定哪些题目入库。
 
 ---
 
@@ -96,25 +97,15 @@
 
 ---
 
-## 在线体验最新功能与交流群
+## 线上版试用与交流群
 
-除了在本地部署本开源项目，你也可以直接访问托管在线版 **[https://teacherdb.cn](https://teacherdb.cn)** 抢先体验更多正在演进的新特性：
-
-| 对比项 | 开源本地版（本仓库 `TeacherDB`） | 在线体验版（[teacherdb.cn](https://teacherdb.cn)） |
-| --- | --- | --- |
-| 部署方式 | 本机一键启动，数据 100% 留在本机 | 浏览器打开即用，免配环境与服务器 |
-| 核心能力 | PDF / Word / 图片导入、审校、题库、周测、Word/PDF 导出 | 包含开源版全部稳定能力 |
-| 抢先新功能 | 随成熟稳定后分批同步开放 | **公共基础题库、知识点 × 方法双轴标签、0–5 小数难度自动评分、相似题并排推荐、共享模型、AI 讲义工作台（内测）** |
-
-### 扫码加群：领取 `teacherdb.cn` 注册邀请码 & 反馈交流
-
-目前 **[teacherdb.cn](https://teacherdb.cn)** 开放邀请码注册。欢迎扫码加入 **TeacherDB 使用反馈交流群**——**进群即可领取邀请码开通在线账号**，也欢迎和其他老师交流试卷导入、公式校对与组卷技巧，或直接提 Bug 和新需求：
+[TeacherDB 线上版](https://teacherdb.cn)将先聚焦上海高中数学、物理和化学。我们计划在 2026 年 12 月 14 日至 20 日这一周开放试用，具体安排会在 **TeacherDB 使用反馈交流群** 里公布。欢迎扫码进群体验，也欢迎使用开源版的老师交流部署、识题和组卷经验。
 
 <div align="center">
 
-<a href="docs/images/wechat-group.jpg"><img src="https://cdn.jsdelivr.net/gh/robbinpanda/TeacherDB@53d0fe67d605557402b99d06c6fb3c1d9f379525/docs/images/wechat-group.jpg" alt="TeacherDB 使用反馈交流群微信二维码" width="280"></a>
+<a href="docs/images/wechat-group.png"><img src="docs/images/wechat-group.png" alt="扫码加入 TeacherDB 使用反馈交流群" width="320"></a>
 
-<sub>本期群二维码在 <b>2026 年 12 月 11 日</b>前有效。如已过期，欢迎在 <a href="https://github.com/robbinpanda/TeacherDB/issues">GitHub Issues</a> 留言获取新码。</sub>
+<sub>群二维码在 <b>2026 年 12 月 21 日前</b>有效。过期后可在 <a href="https://github.com/robbinpanda/TeacherDB/issues">GitHub Issues</a> 留言获取新码。</sub>
 
 </div>
 
@@ -124,10 +115,10 @@
 
 ### 环境要求
 
-- **Node.js `22.13+`**（项目要求 Node.js 22）与 `npm`
-- **Chrome、Edge 或 Chromium**（用于服务端生成 PDF；常见安装路径自动检测）
-- 一个支持图片输入的视觉模型 API（启动后在界面内配置）
-- *可选*：**Python 3.11+**（启用 Word 导入与后台 PDF 分页）；**LibreOffice**（导入旧版 `.doc` 与固定版式 Word 试卷）
+- 安装 **Node.js 22.x（至少 22.13.0）** 和 npm。Windows 用户可直接双击启动脚本，命令行用户请先进入项目根目录。
+- 访问工作台建议使用较新的桌面浏览器。**导出 PDF** 还需要在运行 TeacherDB 的电脑上安装 Chrome、Edge 或 Chromium，导出 Word 无此要求。
+- **AI 识题**需要支持图片输入的模型 API。未配置模型也能先验证上传和分页。
+- **导入 Word** 需要 Python 3.11+。导入旧版 `.doc` 与固定版式 Word 试卷还需 LibreOffice。
 
 ### 方式一：Windows 一键启动
 
@@ -136,18 +127,30 @@
 ### 方式二：命令行启动（Windows / macOS / Linux）
 
 ```bash
-# 1. 安装依赖并启动（纯 Node 模式：支持 PDF / 图片导入与 Word / PDF 导出）
-npm install
+npm ci --include=dev --include=optional
 npm run local
 ```
 
 启动后访问 **<http://localhost:3050>**（默认网页端口 `3050`、API `3051`，可通过 `--web-port=... --api-port=...` 修改；开发热更新使用 `npm run dev`，生产构建使用 `npm run build && npm start`）。
 
-如需启用 **Word 试卷导入（`.docx`/`.doc`）与后台 PDF 分页**（关闭网页也不中断渲染）：
+需要导入 Word 或希望所有 PDF 都交给 Python 后台分页时，先停止已运行的服务，再执行以下命令。
 
 ```bash
 npm run local:python
 ```
+
+### 不用 API Key 也能验证安装
+
+首次启动后，在工作台导入一份一两页、未加密的 PDF。打开原卷，看到分页预览和「等待配置模型」，就说明上传、分页和保存都已跑通。配置模型后，从这份原卷开始识别即可，无需再上传。
+
+| 遇到的情况 | 处理办法 |
+| --- | --- |
+| 旧版提示 `toHex is not a function` 或「原卷分页图尚未保存」 | 停止服务，备份并保留 `data/`，更新代码后重新执行上面的安装和启动命令，强制刷新页面。打开失败原卷，点击「重新生成分页图」。已保存的页面会保留。 |
+| 「待处理」有试卷，但「处理中」为 0 | 「处理中」只统计后台正在分页或识题的试卷。等待配置模型、暂停、失败和缺页的试卷仍可在「待处理」中打开。 |
+| 浏览器禁止本地存储 | 当前页面仍可上传。请等原卷保存后再关闭页面。工作台的「清除待上传缓存」只清理当前学段、学科尚未上传的本地文件。 |
+| 启动失败或端口占用 | 运行 `npm run doctor` 检查依赖和数据目录。端口冲突可用 `npm run local -- --web-port=3150 --api-port=3151`，再访问 <http://localhost:3150>。 |
+| 提示缺少 Python | 仅导入 PDF 或图片可直接执行 `npm run local`。导入 Word 时，脚本会查找 Python 3.11 及以上版本，也可在 `.env.local` 中指定 `JIANTI_PYTHON_BOOTSTRAP` 为 Python 可执行文件路径。 |
+| 无法导出 PDF | 在服务所在电脑安装 Chrome、Edge 或 Chromium，或在 `.env.local` 中设置 `CHROMIUM_EXECUTABLE_PATH` 为浏览器可执行文件的完整路径，再重启服务。 |
 
 ### 首次使用 5 步上手
 
@@ -168,7 +171,7 @@ npm run local:python
 
 ### 导入与识别
 - 图片组卷在浏览器中按预览顺序生成 PDF，单张最大 20 MB / 4000 万像素，每份最多 100 页，合成文件最大 100 MB；Word 原卷（Python 模式）单份最大 60 MB。
-- 默认模式使用浏览器 PDF.js 逐页渲染（最多同时 2 份，成功或失败即释放 Worker 与画布）；Python 模式由 FastAPI 在后台分页。
+- 默认模式使用兼容版 PDF.js 逐页渲染，最多同时处理 2 份。浏览器缺少 Worker 等能力时，本机 Node 后台会接手已保存的 PDF，关闭网页后也能继续。Python 模式由 FastAPI 在后台分页。
 - 每份试卷在整卷上下文中识别，题目、答案与解析以事务一次性落库；任务状态持久化，服务重启后可断点续跑。
 
 ### 审核与入库
@@ -226,8 +229,12 @@ npm run restore -- D:\teacherdb-backups\backup-2026-11-24 --confirm  # 恢复（
 | `npm run dev` | 启动开发热更新服务器（端口 `3050`） |
 | `npm run build` / `npm start` | 创建生产构建 / 启动生产服务 |
 | `npm test` / `npm run lint` | 运行自动化单元测试 / ESLint 检查 |
+| `npm run local:verify -- --node-only` | 使用临时数据库验证构建、启动、重复启动、关闭和重启 |
+| `npm run test:browser -- compat-import image-import` | 构建后验证 PDF 与图片导入、缺页恢复、模拟模型识题及双格式导出，无需 API Key |
 | `npm run word:verify` / `npm run word:import:verify` | 端到端验证 Word 导出与 Word 导入链路 |
 | `npm run doctor` / `npm run backup` | 环境诊断 / 数据备份校验 |
+
+浏览器测试默认使用 Chromium 内核。要验证其他内核，可用 `npx playwright install firefox webkit` 安装测试浏览器，设置环境变量 `PLAYWRIGHT_BROWSER` 为 `firefox` 或 `webkit` 后重跑上面的导入测试。服务端导出 PDF 仍需 Chromium 内核浏览器。
 
 ---
 

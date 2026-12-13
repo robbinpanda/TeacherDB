@@ -144,6 +144,7 @@ export function deleteDocuments(
     sqlite.prepare("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM question_tags)").run();
   } else {
     sqlite.prepare(`DELETE FROM document_jobs WHERE document_id IN (${marks})`).run(...ids);
+    sqlite.prepare(`DELETE FROM document_preparations WHERE document_id IN (${marks})`).run(...ids);
     sqlite.prepare(`DELETE FROM extraction_runs WHERE document_id IN (${marks})`).run(...ids);
     sqlite.prepare(
       `UPDATE question_assets SET source_key = NULL

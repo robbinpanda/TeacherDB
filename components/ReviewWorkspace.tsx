@@ -1,4 +1,5 @@
 "use client";
+import { clientId } from "../lib/client-compat";
 import { useUndoDelete } from "./UndoDelete";
 
 import Link from "next/link";
@@ -139,7 +140,7 @@ export function ReviewWorkspace({
   const invalidQuestionNumbers = questions.map((question) => question.number).filter((number) => !isValidQuestionNumber(number));
   const documentReadyForReview = missingSourcePageCount === 0 && unexpectedSourcePageCount === 0 && incompletePages.length === 0 && missingQuestionNumbers.length === 0 && invalidQuestionNumbers.length === 0;
   const integrityMessage = missingSourcePageCount
-    ? `原卷声明 ${sourceDocument.pageCount} 页，但目前只保存了 ${pageStates.length} 页。请重新上传同一 PDF 补齐，现有识别结果会保留。`
+    ? `原卷声明 ${sourceDocument.pageCount} 页，但目前只保存了 ${pageStates.length} 页。补齐缺页后即可继续，现有识别结果会保留。`
     : unexpectedSourcePageCount
       ? `原卷声明 ${sourceDocument.pageCount} 页，但保存了 ${pageStates.length} 页。请重新上传并核对 PDF 页数。`
     : incompletePages.length
@@ -283,7 +284,7 @@ export function ReviewWorkspace({
               : "正在准备识别";
 
   if (!active || !currentPageInfo || recognitionInProgress) {
-    return <ReviewPending sourceDocument={sourceDocument} currentPageInfo={currentPageInfo} recognition={recognition} job={job} recognitionPhaseLabel={recognitionPhaseLabel} retrying={retrying} retryExtraction={retryExtraction} addManualQuestion={addManualQuestion} saveError={saveError} processorAvailable={processorAvailable} preparePages={preparePages} />;
+    return <ReviewPending sourceDocument={sourceDocument} currentPageInfo={currentPageInfo} missingPages={!currentPageInfo || missingSourcePageCount > 0} recognition={recognition} job={job} recognitionPhaseLabel={recognitionPhaseLabel} retrying={retrying} retryExtraction={retryExtraction} addManualQuestion={addManualQuestion} saveError={saveError} processorAvailable={processorAvailable} preparePages={preparePages} />;
   }
 
   function patchActive(patch: Partial<Question>) {
@@ -343,7 +344,7 @@ export function ReviewWorkspace({
     const width = Math.max(3, regionBox.width * .5);
     const height = Math.max(3, regionBox.height * .5);
     const asset = {
-      id: crypto.randomUUID(),
+      id: clientId(),
       kind: "figure" as const,
       role,
       label: `${role === "answer" ? "答案图" : "题图"} ${active.assets.length + 1}`,
@@ -654,7 +655,7 @@ export function ReviewWorkspace({
         {answerImportMessage && <p className={/失败|超过|无效/.test(answerImportMessage) ? "form-error" : "form-note"}>{answerImportMessage}</p>}
         {bulkNotice && <p className="form-note">{bulkNotice}</p>}
       </div>}
-      {!documentReadyForReview && <div className="review-integrity-alert no-print"><AlertTriangle size={16} /><div><strong>完整性检查未通过，审核已暂停</strong><p>{integrityMessage}</p></div>{missingSourcePageCount > 0 && <Link href="/" className="btn btn-small">重新上传补齐</Link>}</div>}
+      {!documentReadyForReview && <div className="review-integrity-alert no-print"><AlertTriangle size={16} /><div><strong>完整性检查未通过，审核已暂停</strong><p>{integrityMessage}</p></div>{missingSourcePageCount > 0 && (processorAvailable ? <button type="button" className="btn btn-small" disabled={retrying} onClick={() => void preparePages()}>重新生成分页图</button> : <Link href="/" className="btn btn-small">重新上传补齐</Link>)}</div>}
       {initialDocument.wordImport && <div className="review-word-import no-print" role="note"><Info size={15} /><div><strong>Word 导入</strong><p>{describeWordSummary(initialDocument.wordImport)}</p>{initialDocument.wordImport.warnings.length > 0 && <ul>{initialDocument.wordImport.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}</div></div>}
 
       <div className="review-body">

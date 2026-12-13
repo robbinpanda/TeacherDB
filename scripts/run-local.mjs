@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:net";
+import { checkRuntime } from "./preflight.mjs";
 import { readFile, mkdir, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +18,7 @@ loadEnvironment(root, mode === "dev" ? "development" : "production");
 const webPort = Number(option("web-port", process.env.JIANTI_WEB_PORT ?? "3050"));
 const apiPort = Number(option("api-port", process.env.JIANTI_API_PORT ?? "3051"));
 const processorPort = Number(option("processor-port", process.env.JIANTI_PROCESSOR_PORT ?? "3052"));
+const withPython = args.has("--with-python") || process.env.JIANTI_WITH_PYTHON === "1";
 if (![webPort, apiPort, processorPort].every(port => Number.isInteger(port) && port >= 1 && port <= 65535)) throw new Error("服务端口必须是 1–65535 的整数");
 process.env.APP_BASE_URL ||= `http://127.0.0.1:${webPort}`;
 const instanceId = crypto.randomUUID();
@@ -80,6 +83,18 @@ async function waitReady(url, expectedInstance, timeout = 90000) {
   throw new Error(`服务未就绪：${url}`);
 }
 
+async function checkPort(port, host = "127.0.0.1") {
+  const probe = createServer();
+  try {
+    probe.listen({ host, port, exclusive: true });
+    await once(probe, "listening");
+  } catch (error) {
+    throw new Error(`端口 ${host}:${port} 无法使用（${error.code}）。可改用 npm run ${withPython ? "local:python" : "local"} -- --web-port=3150 --api-port=3151${withPython ? " --processor-port=3152" : ""}`);
+  } finally {
+    if (probe.listening) await new Promise(resolve => probe.close(resolve));
+  }
+}
+
 async function stop(exitCode = 0) {
   if (stopping) return;
   stopping = true;
@@ -115,10 +130,20 @@ try {
     }
   } catch {}
   if (existing) {
+    if (withPython && !existing.withPython) throw new Error("当前服务未启用 Python，请先停止已运行的题库，再执行 npm run local:python。");
     console.log(`[local] already running http://localhost:${webPort}`);
     if (args.has("--open") && process.platform === "win32") spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", `Start-Process 'http://localhost:${webPort}'`], { windowsHide: true, stdio: "ignore" });
     process.exit(0);
   }
+  const runtime = checkRuntime({ build: mode === "dev" || args.has("--build") });
+  if (!runtime.ok) throw new Error(runtime.errors.join("\n"));
+  for (const warning of runtime.warnings) console.warn("[local] " + warning);
+  const ports = withPython ? [webPort, apiPort, processorPort] : [webPort, apiPort];
+  if (new Set(ports).size !== ports.length) throw new Error("网页、API 和 Python 服务需要使用不同的端口。");
+  await checkPort(webPort, process.env.JIANTI_WEB_HOST);
+  await checkPort(apiPort);
+  if (withPython) await checkPort(processorPort);
+  console.log(`[local] runtime logs: ${process.env.JIANTI_RUNTIME_LOG_DIR}`);
   if (args.has("--build")) {
     const fingerprint = await buildFingerprint(root);
     const stamp = path.join(root, ".next", "local-build.sha256");
@@ -132,7 +157,7 @@ try {
       await writeFile(stamp, fingerprint);
     } else console.log("[local] using existing frontend build");
   }
-  if (args.has("--with-python") || process.env.JIANTI_WITH_PYTHON === "1") {
+  if (withPython) {
     const python = await preparePython(root);
     process.env.JIANTI_PROCESSOR_TOKEN ||= crypto.randomUUID() + crypto.randomUUID();
     process.env.JIANTI_DOCUMENT_PROCESSOR_URL = `http://127.0.0.1:${processorPort}`;
@@ -144,11 +169,10 @@ try {
   start("worker", ["--import", "./server/register.mjs", "--import", "tsx", "server/worker.ts"]);
   await waitReady(`http://127.0.0.1:${apiPort}/api/ready?dependencies=1`, instanceId);
   start("web", ["node_modules/next/dist/bin/next", mode, "-H", process.env.JIANTI_WEB_HOST ?? "127.0.0.1", "-p", String(webPort)]);
-  await waitReady(`http://127.0.0.1:${webPort}/api/ready`);
+  await waitReady(`http://127.0.0.1:${webPort}/api/ready`, instanceId);
   await mkdir(path.dirname(statePath), { recursive: true });
-  await writeFile(statePath, JSON.stringify({ project: root, supervisorPid: process.pid, instanceId, webPort, apiPort, startedAt: new Date().toISOString() }, null, 2));
+  await writeFile(statePath, JSON.stringify({ project: root, supervisorPid: process.pid, instanceId, webPort, apiPort, withPython, startedAt: new Date().toISOString() }, null, 2));
   console.log(`[local] ready http://localhost:${webPort} (NestJS + independent worker${process.env.JIANTI_DOCUMENT_PROCESSOR_URL ? " + FastAPI PDF" : ""})`);
-  console.log(`[local] runtime logs: ${process.env.JIANTI_RUNTIME_LOG_DIR}`);
   runtimeLog("services_ready", { webPort, apiPort });
   let probing = false;
   setInterval(async () => {

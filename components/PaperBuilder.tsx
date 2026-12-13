@@ -1,4 +1,5 @@
 "use client";
+import { clientId } from "../lib/client-compat";
 
 import { TeachingDraft } from "./TeachingDraft";
 import { teachingDistribution } from "../lib/teaching-draft";
@@ -64,7 +65,7 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
   const [studioTab, setStudioTab] = useState<"page" | "type" | "header" | "question" | "structure" | "latex">("page");
   const [answerSpaces, setAnswerSpaces] = useState<Record<string, number>>(initialPaper?.settings.answerSpaces ?? {});
   const [assetLayouts, setAssetLayouts] = useState<Record<string, PaperAssetLayout>>(initialPaper?.settings.assetLayouts ?? {});
-  const [paperId] = useState(() => initialPaper?.id ?? crypto.randomUUID());
+  const [paperId] = useState(() => initialPaper?.id ?? clientId());
   const [saveState, setSaveState] = useState<"idle" | "dirty" | "saving" | "saved" | "error">(initialPaper ? "saved" : initialQuestions.length ? "dirty" : "idle");
   const [downloading, setDownloading] = useState<"paper" | "answers" | null>(null);
   const [pdfError, setPdfError] = useState("");
@@ -340,7 +341,7 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
                 {studioTab === "latex" && <div className="template-studio-panel template-latex-panel"><div className="template-panel-heading"><strong>LaTeX 参数映射</strong><span>可视化参数自动转换为可移植的排版语义</span></div><div className="latex-heading"><Code2 size={16} /><span><strong>实时生成</strong><small>页面与字体参数同时驱动浏览器预览和 PDF 打印</small></span></div><pre>{paperStyleToLatex(paperStyle)}</pre><p>公式内容仍使用 LaTeX 语法，模板设置负责控制整张试卷的版面。</p></div>}
                 {studioTab === "structure" && <div className="template-studio-panel"><div className="template-panel-heading"><strong>大题结构</strong><span>定义标题、分值规则和题型归属</span></div><p className="template-panel-note">模板保存后可重复用于任何试卷。</p><div className="paper-section-editor">
                   {sections.map((section) => <div key={section.id}><input aria-label="板块标题" value={section.title} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, title: event.target.value } : item))} /><input aria-label="板块分值说明" value={section.scoreDetail} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, scoreDetail: event.target.value } : item))} /><label>默认每题 <input type="number" min="0" max="100" value={section.defaultScore} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, defaultScore: Number(event.target.value) } : item))} /> 分</label></div>)}
-                  <button type="button" className="text-button" onClick={() => setSections((items) => [...items, { id: crypto.randomUUID(), title: `${items.length + 1}、自定义板块`, scoreDetail: "请填写分值说明", acceptedTypes: ["single", "multiple", "fill", "answer"], defaultScore: 5, questionIds: [] }])}><Plus size={13} /> 添加板块</button>
+                  <button type="button" className="text-button" onClick={() => setSections((items) => [...items, { id: clientId(), title: `${items.length + 1}、自定义板块`, scoreDetail: "请填写分值说明", acceptedTypes: ["single", "multiple", "fill", "answer"], defaultScore: 5, questionIds: [] }])}><Plus size={13} /> 添加板块</button>
                 </div></div>}
               </div>
               <aside className="template-studio-preview"><header><span>实时预览</span><small>{selected.length > 5 ? "展示前 5 题" : "调整立即生效"}</small></header><div><PaperPrintable title={title} subtitle={subtitle} questions={selected.slice(0, 5)} settings={settings} includeAnswers={showAnswers} /></div></aside>

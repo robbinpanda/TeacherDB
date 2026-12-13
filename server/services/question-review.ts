@@ -150,7 +150,9 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
         payload.status = "needs_attention";
       }
       if (payload.extractionIssuesResolved === true) transaction.prepare("UPDATE questions SET extraction_issues_json='[]' WHERE id=?").run(questionId);
-      if (reviewEnabled && issues.needsHumanReview && payload.status !== "approved") {
+      // Turning off automatic review stops new checks. Only explicit approval
+      // can clear a flag that was already on the saved question.
+      if (issues.needsHumanReview && payload.status !== "approved") {
         payload.needsHumanReview = true;
         payload.status = "needs_attention";
       }

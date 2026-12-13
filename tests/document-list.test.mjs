@@ -7,7 +7,8 @@ test('100,001 papers remain searchable and pageable; totals are global and hydra
   const db = new Database(':memory:');
   db.exec(`CREATE TABLE documents(id TEXT PRIMARY KEY,owner_id TEXT,name TEXT,status TEXT,page_count INTEGER,source_removed_at TEXT,created_at TEXT);
     CREATE TABLE extraction_runs(document_id TEXT,page_number INTEGER,status TEXT);
-    CREATE TABLE document_jobs(document_id TEXT PRIMARY KEY,status TEXT);
+    CREATE TABLE document_jobs(document_id TEXT PRIMARY KEY,status TEXT,lease_expires_at TEXT);
+    CREATE TABLE document_preparations(document_id TEXT PRIMARY KEY,status TEXT,lease_expires_at TEXT);
     CREATE TABLE questions(document_id TEXT,status TEXT);
     CREATE INDEX documents_visible_created_idx ON documents(owner_id,created_at,id) WHERE source_removed_at IS NULL;
     CREATE INDEX runs_document_status_page_idx ON extraction_runs(document_id,status,page_number);
@@ -26,12 +27,19 @@ test('100,001 papers remain searchable and pageable; totals are global and hydra
     insert.run('removed','teacher','已删除来源','complete','2026-10-14T00:00:00Z');
     db.prepare("UPDATE documents SET source_removed_at='removed' WHERE id='removed'").run();
   })();
+  db.exec(`INSERT INTO document_jobs VALUES
+    ('000002','processing','2099-01-01'), ('000005','paused',NULL), ('000008','processing','2000-01-01'),
+    ('000011','failed',NULL), ('removed','processing','2099-01-01'), ('foreign','processing','2099-01-01');
+    INSERT INTO document_preparations VALUES ('000014','processing','2099-01-01');
+    UPDATE documents SET status='awaiting_model' WHERE id='000017';`);
   const start=performance.now();
   const first=selectDocumentWindow(db,'teacher');
   const last=selectDocumentWindow(db,'teacher',{page:2001});
   const search=selectDocumentWindow(db,'teacher',{search:'100%'});
   const reviewed=selectDocumentWindow(db,'teacher',{group:'reviewed',pageSize:999999});
   assert.equal(first.counts.all,100001);assert.equal(first.ids.length,50);
+  assert.equal(first.stats.processing,2);
+  assert.equal(first.counts.preprocessing,33333);
   assert.equal(first.pagination.totalPages,2001);
   assert.deepEqual(last.ids,['000000']);assert.equal(search.pagination.total,1);assert.deepEqual(search.ids,['000000']);
   assert.equal(reviewed.ids.length,100);assert.equal(reviewed.counts.reviewed,33334);

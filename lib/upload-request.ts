@@ -32,7 +32,7 @@ export async function fetchUploadJson<T extends object>(url: string, init: Reque
     if (response.ok && validBody) return body as T;
     const actionNotFound = response.status === 404 && response.headers.get("x-nextjs-action-not-found") === "1";
     const transient = actionNotFound || [408, 425, 429, 500, 502, 503, 504].includes(response.status) || (response.ok && !validBody);
-    if (!transient || attempt === attempts) {
+    if (!transient || attempt === attempts || (validBody && "retryable" in body && body.retryable === false)) {
       const error = validBody && "error" in body && typeof body.error === "string" ? body.error : null;
       throw new Error(error ?? `上传接口暂时不可用（HTTP ${response.status}），请稍后重试。`);
     }

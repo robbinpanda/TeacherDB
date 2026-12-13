@@ -15,6 +15,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
   const ownerId = requestOwner(request);
   const parsed = await readJsonPayload<{
     name?: string;
+    browserPageCount?: number;
     paperFolderId?: string | null;
     status?: string;
     subject?: string;
@@ -28,6 +29,29 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
   }>(request);
   if (!parsed.ok) return parsed.response;
   const payload = parsed.value;
+  // Reposting the original after PDF.js loads could recreate a deleted document.
+  if (payload.browserPageCount !== undefined) {
+    const count = payload.browserPageCount;
+    if (Object.keys(payload).length !== 1 || !Number.isInteger(count) || count < 1 || count > 250) {
+      return Response.json({ error: "PDF 页数应为 1 到 250 页。" }, { status: 400 });
+    }
+    return sqliteTransaction(db => {
+      const row = db.prepare(`SELECT status, page_count AS pageCount FROM documents
+        WHERE id=? AND owner_id=? AND original_key IS NOT NULL AND mime_type='application/pdf' AND source_removed_at IS NULL`)
+        .get(documentId, ownerId) as { status: string; pageCount: number } | undefined;
+      if (!row) return Response.json({ error: "原卷已删除或不存在，已停止分页。" }, { status: 404 });
+      if (row.pageCount && row.pageCount !== count) return Response.json({ error: "原卷页数不一致，请核对文件。" }, { status: 409 });
+      const busy = db.prepare(`SELECT 1 FROM document_jobs WHERE document_id=? AND status IN ('queued','processing','retry_wait','paused')
+        UNION ALL SELECT 1 FROM document_preparations WHERE document_id=? AND status IN ('queued','processing','retry_wait')`).get(documentId, documentId);
+      const stored = db.prepare("SELECT page_number FROM pages WHERE document_id=?").pluck().all(documentId);
+      if (busy || row.status === "complete" || (row.status === "reviewing" && stored.length === count)) {
+        return Response.json({ skip: true });
+      }
+      db.prepare("UPDATE documents SET page_count=?, status='extracting', error=NULL, updated_at=? WHERE id=? AND owner_id=?")
+        .run(count, now(), documentId, ownerId);
+      return Response.json({ stored });
+    });
+  }
   if ((payload.name !== undefined && (typeof payload.name !== "string" || !payload.name.trim() || payload.name.length > 180))
     || (payload.paperFolderId !== undefined && payload.paperFolderId !== null && typeof payload.paperFolderId !== "string")) {
     return Response.json({ error: "试卷名称或文件夹无效" }, { status: 400 });
@@ -65,10 +89,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
     if (payload.status && !canTransitionDocument(document.status, payload.status)) {
       return { error: `不能从 ${document.status} 直接转换为 ${payload.status}`, statusCode: 409 } as const;
     }
-    if (payload.status === "awaiting_model") {
+    if (payload.status === "awaiting_model" || payload.status === "failed") {
       const job = transaction.prepare("SELECT 1 FROM document_jobs WHERE document_id = ? AND status IN ('queued','processing','retry_wait','paused')").get(documentId);
       const preparation = transaction.prepare("SELECT 1 FROM document_preparations WHERE document_id = ? AND status IN ('queued','processing','retry_wait')").get(documentId);
-      if (job || preparation) return { error: "试卷已有处理任务，不能标记为等待配置模型", statusCode: 409 } as const;
+      if (job || preparation) return { error: "试卷已有处理任务，不能覆盖任务状态", statusCode: 409 } as const;
     }
     if (payload.status === "complete") {
       const counts = transaction.prepare(

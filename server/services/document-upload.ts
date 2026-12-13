@@ -53,7 +53,7 @@ export async function uploadDocument(ownerId: string, form: FormData, targetScop
   const pageCount = Number(form.get("pageCount") ?? 0);
   // Word papers are always read and typeset on the server.
   if (isWord && pageCount !== 0) return result({ error: "Word 试卷由服务器读取，不能附带浏览器分页" }, { status: 400 });
-  if (isWord && !processorConfigured()) return result({ error: "导入 Word 需要后台文档处理服务，请使用 npm run local:python 启动", code: "processor_unavailable" }, { status: 503 });
+  if (isWord && !processorConfigured()) return result({ error: "导入 Word 需要先关闭当前服务，再用 npm run local:python 启动。也可以将 Word 另存为 PDF 后直接导入。", code: "processor_unavailable", retryable: false }, { status: 503 });
   const prepare = processorConfigured() && pageCount === 0;
   const profileId = form.get("profileId");
   if (profileId !== null && (typeof profileId !== "string" || profileId.length > 100)) return result({ error: "模型编号格式无效" }, { status: 400 });

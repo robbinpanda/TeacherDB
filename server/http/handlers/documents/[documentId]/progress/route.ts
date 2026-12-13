@@ -9,10 +9,13 @@ export async function GET(request: Request, context: { params: Promise<{ documen
   await ensureDatabase();
   const { documentId } = await context.params;
   const sqlite = getSqlite();
-  const document = sqlite.prepare(
-    "SELECT id, status, error, page_count AS pageCount, updated_at AS updatedAt FROM documents WHERE id = ? AND owner_id = ?",
-  ).get(documentId, requestOwner(request)) as { id: string; status: string; error: string | null; pageCount: number; updatedAt: string } | undefined;
-  if (!document) return Response.json({ error: "文档不存在" }, { status: 404 });
+  const row = sqlite.prepare(
+    `SELECT id, status, error, page_count AS pageCount, updated_at AS updatedAt,
+      (original_key IS NOT NULL AND (mime_type='application/pdf' OR ?=1)) AS canPrepare
+      FROM documents WHERE id = ? AND owner_id = ? AND source_removed_at IS NULL`,
+  ).get(Number(processorConfigured()), documentId, requestOwner(request)) as { id: string; status: string; error: string | null; pageCount: number; updatedAt: string; canPrepare: number } | undefined;
+  if (!row) return Response.json({ error: "文档不存在" }, { status: 404 });
+  const { canPrepare, ...document } = row;
   const pageRows = sqlite.prepare(
     `SELECT p.id AS pageId, p.page_number AS pageNumber, p.storage_key AS storageKey, p.width, p.height,
             COALESCE(r.status, 'queued') AS status,
@@ -74,6 +77,10 @@ export async function GET(request: Request, context: { params: Promise<{ documen
     ...page,
     imageUrl: "/api/files/" + storageKey.split("/").map(encodeURIComponent).join("/"),
   }));
+  const preparation = getDocumentPreparation(requestOwner(request), documentId) as { status: string } | undefined;
+  const preparing = preparation && ["queued", "processing", "retry_wait"].includes(preparation.status);
+  const interrupted = Date.now() - Date.parse(document.updatedAt) > 120_000;
+  const processorAvailable = Boolean(canPrepare && !preparing && (document.status !== "uploading" || interrupted));
   return Response.json(progressResponseSchema.parse({ document, job, recognition, counts, pages: responsePages,
-    preparation: getDocumentPreparation(requestOwner(request), documentId), processorAvailable: processorConfigured() }), { headers: { "cache-control": "no-store" } });
+    preparation, processorAvailable }), { headers: { "cache-control": "no-store" } });
 }

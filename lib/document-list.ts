@@ -42,5 +42,12 @@ export function selectDocumentWindow(sqlite: Database.Database, ownerId: string,
     COALESCE(SUM(CASE WHEN q.status='approved' THEN 1 ELSE 0 END),0) AS approvedQuestions,
     COALESCE(SUM(CASE WHEN d.status='reviewing' AND d.source_removed_at IS NULL AND q.status<>'approved' THEN 1 ELSE 0 END),0) AS pendingQuestions
     FROM documents d JOIN questions q ON q.document_id=d.id WHERE d.owner_id=?${scope.sql}`).get(...baseParams) as { approvedQuestions:number; pendingQuestions:number };
-  return { ids, pagination:{page,pageSize,total,totalPages},counts,stats:{...stats,processing:counts.preprocessing} };
+  // The pending tab also contains failed, paused and unconfigured papers.
+  // Count only live background work in the "处理中" card.
+  const timestamp = new Date().toISOString();
+  const processing = sqlite.prepare(`SELECT COUNT(*) FROM documents d WHERE ${base} AND d.id IN (
+    SELECT document_id FROM document_jobs WHERE status='processing' AND lease_expires_at>?
+    UNION SELECT document_id FROM document_preparations WHERE status='processing' AND lease_expires_at>?
+  )`).pluck().get(...baseParams, timestamp, timestamp) as number;
+  return { ids, pagination:{page,pageSize,total,totalPages},counts,stats:{...stats,processing} };
 }

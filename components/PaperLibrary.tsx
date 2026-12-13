@@ -101,10 +101,10 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
   const locationPapers = allPapersView ? papers : papers.filter((paper) => paper.folderId === currentFolderId);
   const visibleFolders = (normalizedSearch
     ? folders.filter((folder) => `${folderPath(folder)} ${folder.name}`.toLocaleLowerCase("zh-CN").includes(normalizedSearch))
-    : locationFolders).toSorted((left, right) => left.name.localeCompare(right.name, "zh-CN"));
+    : locationFolders).sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));
   const visiblePapers = locationPapers.filter((paper) => (kind === "all" || paper.kind === kind)
     && `${paper.title} ${paper.subtitle} ${paper.subject} ${paper.grade}`.toLocaleLowerCase("zh-CN").includes(normalizedSearch))
-    .toSorted((left, right) => sortMode === "name" ? left.title.localeCompare(right.title, "zh-CN")
+    .sort((left, right) => sortMode === "name" ? left.title.localeCompare(right.title, "zh-CN")
       : sortMode === "questions" ? right.questionCount - left.questionCount : Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 
   const selectedPapers = visiblePapers.filter(paper => selectedKeys.includes(paperKey(paper)));

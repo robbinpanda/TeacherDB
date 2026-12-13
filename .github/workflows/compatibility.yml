@@ -1,0 +1,43 @@
+name: TeacherDB compatibility
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci --include=dev --include=optional
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\启动题库.cmd --check
+      - run: npm run doctor
+      - if: runner.os == 'Linux'
+        run: npm run lint && npm test
+      - run: npm run backend:verify
+      - run: npm run local:verify -- --node-only
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run test:browser -- compat-import image-import recovery
+      - if: runner.os == 'Linux'
+        run: npm run test:browser -- compat-import image-import
+        env:
+          PLAYWRIGHT_BROWSER: firefox
+      - if: runner.os == 'Linux'
+        run: npm run test:browser -- compat-import image-import
+        env:
+          PLAYWRIGHT_BROWSER: webkit

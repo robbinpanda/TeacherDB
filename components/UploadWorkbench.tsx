@@ -1,4 +1,5 @@
 "use client";
+import { clientId } from "../lib/client-compat";
 
 import { MAX_WORD_BYTES } from "../lib/word-mime";
 import Link from "next/link";
@@ -13,7 +14,8 @@ import { uploadResponseSchema } from "../lib/api-contracts";
 import { persistPendingUploads, readPendingUploads, removePendingUpload, type PendingUpload } from "../lib/pending-uploads";
 import { WorkbenchDialog } from "./WorkbenchDialog";
 import { MAX_IMPORT_BATCH_SIZE } from "../lib/import-paper-name";
-import { browserPdfConcurrency, renderPdfPages, PDF_RESOURCE_OPTIONS, type RenderedPage } from "../lib/pdf-render";
+import { browserPdfConcurrency, describePdfError, isPdfCompatibilityError, renderPdfPages, type RenderedPage } from "../lib/pdf-render";
+import { openBrowserPdf } from "../lib/client-pdf";
 import { reportBrowserRuntime, changeActivePdfCount } from "../lib/browser-runtime";
 import { ImagePaperInput } from "./ImagePaperInput";
 import { imagePaperFile, type PreparedImagePage } from "../lib/client-image-paper";
@@ -47,16 +49,15 @@ type ModelProfilesResponse = {
 };
 
 async function renderPdf(
-  file: File,
-  onReady: (pageCount: number) => Promise<void>,
+  data: ArrayBuffer | null,
+  onReady: (pageCount: number) => Promise<Set<number> | false>,
   onPage: (page: RenderedPage, pageNumber: number, pageCount: number) => Promise<void>,
 ) {
-  const pdfjs = await import("pdfjs-dist");
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
   changeActivePdfCount(1);
   reportBrowserRuntime("pdf_start");
   try {
-    await renderPdfPages(pdfjs.getDocument({ ...PDF_RESOURCE_OPTIONS, data: await file.arrayBuffer(), canvasMaxAreaInBytes: 32 * 1024 * 1024 }), onReady, onPage);
+    if (!data || typeof Worker !== "function") throw new Error("Browser PDF worker unavailable");
+    return await renderPdfPages(await openBrowserPdf(data), onReady, onPage);
   } catch (error) {
     reportBrowserRuntime("pdf_error");
     throw error;
@@ -70,7 +71,14 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
   const router = useRouter();
   const [recoverable, setRecoverable] = useState<PendingUpload[]>([]);
   const { subject, stage } = useEducationScope();
-  useEffect(() => { void readPendingUploads().then(items => setRecoverable(items.filter(item => item.metadata.subject === subject && stageFromGrade(item.metadata.grade) === stage))).catch(() => undefined); }, [subject, stage]);
+  useEffect(() => {
+    let stale = false;
+    void readPendingUploads().then(items => {
+      if (!stale) setRecoverable(items.filter(item => item.metadata.subject === subject && stageFromGrade(item.metadata.grade) === stage));
+    }).catch(() => undefined);
+    return () => { stale = true; };
+  }, [subject, stage]);
+  const [cacheNotice, setCacheNotice] = useState("");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [importKind, setImportKind] = useState<"pdf" | "images">("pdf");
   const [imagePages, setImagePages] = useState<PreparedImagePage[]>([]);
@@ -178,8 +186,12 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
     return () => { cancelled = true; };
   }, [open]);
 
+  function forgetUpload(taskId: string) {
+    setRecoverable(items => items.filter(item => item.id !== taskId));
+    void removePendingUpload(taskId).catch(() => undefined);
+  }
+
   function handOffTask(taskId: string) {
-    void removePendingUpload(taskId).then(() => setRecoverable(items => items.filter(item => item.id !== taskId))).catch(() => undefined);
     setTasks(items => items.filter(item => item.id !== taskId));
     setImportNotice(`原卷已保存到「${targetBank}」，后续分页、识别和审核进度请在试卷管理中查看。`);
   }
@@ -268,6 +280,11 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
       if (provisionalResult.name) patchTask(taskId, { fileName: provisionalResult.name });
       const currentDocumentId = provisionalResult.id;
       persistedDocumentId = currentDocumentId;
+      // In Firefox a recovered File may still depend on its IndexedDB entry.
+      // Read it before eviction. If it cannot be read, use the saved original.
+      const data = provisionalResult.status !== "complete" && !provisionalResult.preparationQueued && typeof Worker === "function"
+        ? await file.arrayBuffer().catch(() => null) : null;
+      forgetUpload(taskId);
       patchTask(taskId, { documentId: currentDocumentId });
       router.refresh();
       if (provisionalResult.status === "complete") {
@@ -281,16 +298,13 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
       const name = file.name.toLowerCase();
       if (name.endsWith(".docx") || name.endsWith(".doc")) throw new Error("导入 Word 需要后台文档处理服务，请使用 npm run local:python 启动。");
       if (file.type !== "application/pdf" && !name.endsWith(".pdf")) throw new Error("当前仅支持 PDF 或 Word（.docx / .doc）试卷。");
-      await renderPdf(file, async (pageCount) => {
+      const rendered = await renderPdf(data, async (pageCount) => {
         patchTask(taskId, { pageCount, renderer: "pdf.js", stage: "uploading", message: `共 ${pageCount} 页，正在逐页渲染并安全保存…` });
-        const original = new FormData();
-        original.append("file", file);
-        original.append("pageCount", String(pageCount));
-        Object.entries(metadata).forEach(([key, value]) => original.append(key, value));
-        const documentResult = await fetchUploadJson<{ id?: string }>(uploadUrl, { method: "POST", body: original });
-        if (!documentResult.id) throw new Error("原卷保存失败");
-        if (documentResult.id !== currentDocumentId) throw new Error("原卷登记与分页任务不一致");
+        const confirmation = await fetchUploadJson<{ skip?: boolean; stored?: number[] }>(`/api/documents/${currentDocumentId}`, {
+          method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ browserPageCount: pageCount }),
+        });
         router.refresh();
+        return confirmation.skip ? false : new Set(confirmation.stored);
       }, async (page, pageNumber, pageCount) => {
         const form = new FormData();
         form.append("page", page.blob, "page-" + pageNumber + ".jpg");
@@ -300,7 +314,15 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
         const pageResult = await fetchUploadJson<{ id?: string }>("/api/documents/" + currentDocumentId + "/pages", { method: "POST", body: form });
         if (!pageResult.id) throw new Error(`第 ${pageNumber} 页保存失败`);
         patchTask(taskId, { completedPages: pageNumber, message: `页面证据已安全保存（${pageNumber}/${pageCount}）…` });
+      }).catch(async error => {
+        if (!isPdfCompatibilityError(error)) throw new Error(describePdfError(error));
+        patchTask(taskId, { message: "浏览器分页受限，正在切换到后台…" });
+        await fetchUploadJson(`/api/documents/${currentDocumentId}/prepare`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ profileId }),
+        });
+        return false;
       });
+      if (!rendered) { handOffTask(taskId); router.refresh(); return; }
       try {
         await ensureModelReady(profileId);
       } catch (error) {
@@ -340,10 +362,11 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
     const metadata = { ...sourceMeta };
     const batchProfileId = selectedProfileId || undefined;
     const batchProfile = modelProfiles.find((profile) => profile.id === batchProfileId);
-    const queued = files.map((file) => ({ id: crypto.randomUUID(), file, fileName: file.name, metadata, profileId: batchProfileId }));
+    const queued = files.map((file) => ({ id: clientId(), file, fileName: file.name, metadata, profileId: batchProfileId }));
+    setCacheNotice("");
     try { await persistPendingUploads(queued); }
-    catch { setBatchActive(false); setSelectedFiles(files); setFileError("浏览器无法保存待上传文件，请释放本地空间后重试；文件尚未开始上传。"); return false; }
-    setRecoverable(queued);
+    catch { setCacheNotice("浏览器无法暂存文件，本次仍可导入。原卷保存前请勿刷新或离开页面。"); }
+    setRecoverable(previous => [...previous, ...queued]);
     setImportNotice("");
     setTasks(queued.map((item) => ({
       id: item.id, fileName: item.file.name, stage: "idle" as Stage, message: "等待处理…", pageCount: 0, completedPages: 0,
@@ -419,6 +442,9 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
 
   return <>
     {recoverable.length > 0 && !batchActive && <button className="wb-button" type="button" onClick={() => { setOpen(true); void resumePendingUploads(); }}>恢复未完成导入（{recoverable.length}）</button>}
+    {recoverable.length > 0 && !batchActive && <button type="button" className="wb-text-button" onClick={() => {
+      if (window.confirm("清除当前学科、学段的待上传缓存？不会删除题库里的试卷和题目。")) recoverable.forEach(item => forgetUpload(item.id));
+    }}>清除待上传缓存</button>}
     {uploadInBrowser && <button type="button" className="wb-button wb-quiet" onClick={openDrawer}><LoaderCircle size={14} className="spin" />正在导入 · {tasks.length}</button>}
     <button type="button" className="wb-button wb-primary" onClick={openDrawer}><Plus size={16} />导入试卷</button>
     <WorkbenchDialog open={open} className="wb-import-dialog" titleId="import-title" onClose={() => setOpen(false)}>
@@ -472,6 +498,7 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
           <p className="wb-field-hint">PDF 最大 100 MB，Word 最大 60 MB。试卷名称会自动整理，识别进度可在工作台查看。</p>
           {selectedFiles.length > 0 && <div className="wb-file-selection"><div><strong>已选 {selectedFiles.length} 份</strong><button className="wb-text-button" type="button" disabled={uploadInBrowser} onClick={() => setSelectedFiles([])}>清空</button></div><ul>{selectedFiles.map((file, index) => <li key={`${file.name}-${file.lastModified}`}><FileText size={16} /><span title={file.name}>{file.name}<small>{file.size >= 1024 * 1024 ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.ceil(file.size / 1024))} KB`}</small></span><button type="button" className="wb-icon-button" aria-label={`移除 ${file.name}`} disabled={uploadInBrowser} onClick={() => setSelectedFiles(files => files.filter((_, i) => i !== index))}><X size={15} /></button></li>)}</ul></div>}
         </div>}
+        {cacheNotice && <p className="wb-field-hint">{cacheNotice}</p>}
         {importNotice && <p className="wb-field-hint" role="status">{importNotice}</p>}
         {namingWarnings.length > 0 && <details className="wb-field-hint"><summary>{namingWarnings.length} 份试卷未能自动整理名称，已保留原名</summary><ul>{namingWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
         {tasks.length > 0 && <section className="wb-upload-tasks" aria-label="导入任务"><h3>导入任务 <span>{tasks.length}</span></h3>

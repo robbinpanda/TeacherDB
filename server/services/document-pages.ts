@@ -49,11 +49,15 @@ export async function uploadDocumentPage(ownerId: string, documentId: string, fo
   const timestamp = now();
   try {
     const saved = sqliteTransaction((transaction) => {
+      if (!preparationLease && transaction.prepare(`SELECT 1 FROM document_preparations WHERE document_id=? AND status IN ('queued','processing','retry_wait')
+        UNION ALL SELECT 1 FROM document_jobs WHERE document_id=? AND status IN ('queued','processing','retry_wait','paused')`).get(documentId, documentId)) {
+        throw new Error("后台正在处理这份试卷，已停止浏览器分页。");
+      }
       if (preparationLease && !transaction.prepare(`SELECT 1 FROM document_preparations
         WHERE document_id=? AND owner_id=? AND status='processing' AND lease_owner=? AND lease_expires_at>?`)
         .get(documentId, ownerId, preparationLease, now())) throw new Error("PDF 分页任务已由其他 Worker 接管");
       return savePageRecord(transaction, {
-      documentId, ownerId, pageNumber, storageKey, width: inspected.width, height: inspected.height, checksum, timestamp,
+        documentId, ownerId, pageNumber, storageKey, width: inspected.width, height: inspected.height, checksum, timestamp,
       });
     });
 

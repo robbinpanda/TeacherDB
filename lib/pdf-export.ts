@@ -1,6 +1,6 @@
 import "server-only";
 
-import { existsSync } from "node:fs";
+import { findChromium } from "./chromium.mjs";
 import { chromium } from "playwright-core";
 
 declare global {
@@ -9,23 +9,9 @@ declare global {
 
 export class PdfExportBusyError extends Error {}
 
-const knownExecutables = process.platform === "win32"
-  ? [
-      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    ]
-  : process.platform === "darwin"
-    ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
-    : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
-
 export function chromiumExecutable() {
-  const configured = process.env.CHROMIUM_EXECUTABLE_PATH?.trim();
-  if (configured) {
-    if (!existsSync(configured)) throw new Error("CHROMIUM_EXECUTABLE_PATH 指向的文件不存在");
-    return configured;
-  }
-  const detected = knownExecutables.find(existsSync);
+  const detected = findChromium(chromium.executablePath());
+  if (!detected && process.env.CHROMIUM_EXECUTABLE_PATH?.trim()) throw new Error("CHROMIUM_EXECUTABLE_PATH 指向的浏览器不存在或不可执行");
   if (!detected) throw new Error("未找到 Chrome/Edge/Chromium。请安装浏览器或设置 CHROMIUM_EXECUTABLE_PATH");
   return detected;
 }

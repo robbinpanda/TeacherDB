@@ -15,6 +15,7 @@ const querySchema = z.object({
   ids: z.array(z.string().min(1).max(100)).max(2000).optional(),
   subject: z.string().max(60).optional(),
   stage: z.enum(["primary", "middle", "high"]).optional(),
+  group: z.enum(["all", "preprocessing", "pending_review", "reviewed"]).optional(),
 }).strict();
 
 export async function readModel(request: Request) {
@@ -27,7 +28,7 @@ export async function readModel(request: Request) {
   const scope = requestEducationScope(request);
   let data: unknown;
   switch (query.resource) {
-    case "document-page": data = await questions.getDocumentPage(ownerId, { scope }); break;
+    case "document-page": data = await questions.getDocumentPage(ownerId, { scope, group: query.group }); break;
     case "documents": data = (await questions.getDocumentPage(ownerId, { scope })).documents; break;
     case "bank": data = await questions.getBankData(ownerId, scope); break;
     case "review": data = await questions.getReviewData(query.id!, ownerId); break;

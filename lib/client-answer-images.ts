@@ -1,4 +1,5 @@
-import { boundedPdfScale, PDF_RESOURCE_OPTIONS } from "./pdf-render";
+import { boundedPdfScale, describePdfError } from "./pdf-render";
+import { openBrowserPdf } from "./client-pdf";
 
 export async function answerImagesFromFile(file: File): Promise<string[]> {
   if (file.size > 60 * 1024 * 1024) throw new Error(`${file.name} 超过 60 MB`);
@@ -11,9 +12,7 @@ export async function answerImagesFromFile(file: File): Promise<string[]> {
     })];
   }
   if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) throw new Error("答案仅支持 PDF 或图片");
-  const pdfjs = await import("pdfjs-dist");
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
-  const task = pdfjs.getDocument({ ...PDF_RESOURCE_OPTIONS, data: await file.arrayBuffer(), canvasMaxAreaInBytes: 32 * 1024 * 1024 });
+  const task = await file.arrayBuffer().then(openBrowserPdf).catch(error => { throw new Error(describePdfError(error)); });
   try {
     const pdf = await task.promise;
     if (pdf.numPages > 80) throw new Error("答案 PDF 最多 80 页");
@@ -32,5 +31,7 @@ export async function answerImagesFromFile(file: File): Promise<string[]> {
       } finally { canvas.width = 0; canvas.height = 0; page.cleanup(); }
     }
     return images;
+  } catch (error) {
+    throw new Error(describePdfError(error));
   } finally { await task.destroy(); }
 }

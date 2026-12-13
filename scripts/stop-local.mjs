@@ -3,8 +3,10 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadEnvironment } from "./env.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+loadEnvironment(root);
 const check = process.argv.includes("--check");
 const webPort = Number(process.argv.find(value => value.startsWith("--web-port="))?.split("=")[1] ?? process.env.JIANTI_WEB_PORT ?? 3050);
 if (!Number.isInteger(webPort) || webPort < 1 || webPort > 65535) throw new Error("端口无效");

@@ -2,6 +2,7 @@ import "server-only";
 import { headers } from "next/headers";
 import { backendUrl } from "./backend-client";
 import type * as Questions from "./question-repository";
+import type { DocumentGroup } from "./workbench-documents";
 import type * as School from "./school-workflow";
 import type * as PaperLibrary from "./paper-library";
 import type * as PaperTemplates from "./paper-template-repository";
@@ -24,7 +25,7 @@ async function query<T>(resource: string, ownerId: string, params: Record<string
 }
 
 export const getDocuments = (ownerId: string): ReturnType<typeof Questions.getDocuments> => query("documents", ownerId);
-export const getDocumentPage = (ownerId: string): ReturnType<typeof Questions.getDocumentPage> => query("document-page", ownerId);
+export const getDocumentPage = (ownerId: string, group: DocumentGroup = "all"): ReturnType<typeof Questions.getDocumentPage> => query("document-page", ownerId, { group });
 export const getBankData = (ownerId: string): ReturnType<typeof Questions.getBankData> => query("bank", ownerId);
 export const getReviewData = (id: string, ownerId: string): ReturnType<typeof Questions.getReviewData> => query("review", ownerId, { id });
 export const getApprovedQuestions = (ownerId: string, ids?: string[]): ReturnType<typeof Questions.getApprovedQuestions> => query("approved-questions", ownerId, { ids });

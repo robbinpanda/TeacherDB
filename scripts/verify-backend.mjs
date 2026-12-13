@@ -38,7 +38,10 @@ try {
   const results = await Promise.all(["/api/documents", "/api/extraction-queue", "/api/model-profiles", "/api/health"].map(url => call(url)));
   for (const response of results) assert.equal(response.status, 200, logs);
   db = new Database(path.join(dataDir, "teacher-question-bank.sqlite3"));
-  assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").pluck().all(), [1, 2, 3]);
+  const { schemaVersion } = (await call("/api/ready")).body;
+  assert.ok(Number.isInteger(schemaVersion) && schemaVersion >= 11);
+  assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").pluck().all(),
+    Array.from({ length: schemaVersion }, (_, index) => index + 1));
   assert.deepEqual(db.prepare("SELECT role FROM runtime_processes ORDER BY role").pluck().all(), ["api", "worker"]);
   const form = new FormData();
   form.set("file", new File(["%PDF-1.4\n%isolated upload\n%%EOF"], "fixture.pdf", { type: "application/pdf" }));

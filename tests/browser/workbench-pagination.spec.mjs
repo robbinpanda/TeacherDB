@@ -41,5 +41,11 @@ test('papers past 100 remain visible through tabs, global search and page naviga
     });
     await page.reload();
     await expect(page.getByRole('button',{name:'恢复未完成导入（1）'})).toBeVisible();
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:'清除待上传缓存'}).click();
+    await expect(page.getByRole('button',{name:/恢复未完成导入/})).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('tab',{name:/^已入库\s*127/})).toBeVisible();
+    await expect(page.getByRole('button',{name:/恢复未完成导入/})).toHaveCount(0);
   }finally{db.pragma('foreign_keys=ON');db.prepare("DELETE FROM documents WHERE owner_id='pagination-fixture'").run();db.close();}
 });

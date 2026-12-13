@@ -21,13 +21,14 @@ where node >nul 2>nul
 if errorlevel 1 goto :activate_required_node
 
 for /f "delims=" %%V in ('node -p "process.versions.node"') do set "NODE_VERSION=%%V"
-if /i "%NODE_VERSION%"=="%REQUIRED_NODE_VERSION%" goto :node_ready
+node scripts/preflight.mjs --node-only >nul 2>nul
+if not errorlevel 1 goto :node_ready
 
-echo [SETUP] Node.js %NODE_VERSION% is active, but this project requires %REQUIRED_NODE_VERSION%.
+echo [SETUP] Node.js %NODE_VERSION% is active, but this project requires Node.js 22.x, version 22.13.0 or later.
 
 :activate_required_node
 if not defined NVM_EXE (
-  echo [ERROR] Node.js %REQUIRED_NODE_VERSION% is required.
+  echo [ERROR] Node.js 22.x, version 22.13.0 or later is required.
   echo Install Node.js %REQUIRED_NODE_VERSION%, or install NVM for Windows, then run this file again.
   goto :failed
 )
@@ -55,7 +56,8 @@ if not defined NODE_VERSION (
   echo [ERROR] Node.js is still unavailable after the NVM switch.
   goto :failed
 )
-if /i not "%NODE_VERSION%"=="%REQUIRED_NODE_VERSION%" (
+node scripts/preflight.mjs --node-only >nul 2>nul
+if errorlevel 1 (
   echo [ERROR] NVM reported success, but Node.js %NODE_VERSION% is still active.
   echo Check that NVM_SYMLINK is present in PATH, then run this file again.
   goto :failed
@@ -75,11 +77,11 @@ if /i "%~1"=="--check" (
   exit /b 0
 )
 
-node -e "require('next/package.json');require('better-sqlite3');for(const name of ['@nestjs/core','@nestjs/platform-express','tsx','zod','reflect-metadata','server-only'])require.resolve(name);" >nul 2>nul
+node scripts/preflight.mjs >nul 2>nul
 if errorlevel 1 (
   echo [SETUP] Installing project dependencies. Keep the network connected.
   echo.
-  call npm.cmd ci
+  call npm.cmd ci --include=dev --include=optional
   if errorlevel 1 (
     echo.
     echo [ERROR] Dependency installation failed. Check the network and try again.
@@ -89,12 +91,13 @@ if errorlevel 1 (
   echo [OK] Project dependencies installed.
 )
 
-echo [START] http://localhost:3050
+echo [START] Starting local services...
 echo [INFO] The browser will open when the app is ready.
 echo [INFO] Keep this window open. Close it to stop the app.
 echo.
 
 call npm.cmd run local -- --open
+if errorlevel 1 goto :failed
 
 echo.
 echo [INFO] The app has stopped.

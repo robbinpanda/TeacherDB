@@ -75,11 +75,11 @@ test("外层全选与取消全选，关闭复核可批量入库旧的需核查�
     await page.goto("/");
     await page.getByRole("tab", { name: /待审核/ }).click();
     await expect(page.locator('.document-selector')).toHaveCount(0);
-    await page.getByRole("button", { name: "全选", exact: true }).click();
+    await page.getByRole("button", { name: "全选本页", exact: true }).click();
     await expect(page.locator('.document-selector input:checked')).toHaveCount(1);
-    await page.getByRole("button", { name: "取消全选", exact: true }).click();
+    await page.getByRole("button", { name: "取消本页全选", exact: true }).click();
     await expect(page.locator('.document-selector input:checked')).toHaveCount(0);
-    await page.getByRole("button", { name: "全选", exact: true }).click();
+    await page.getByRole("button", { name: "全选本页", exact: true }).click();
     await page.getByRole("button", { name: "完成并自动入库", exact: true }).click();
     await expect(page.locator('.document-bulk-notice')).toContainText("2 道");
     expect(mixed.db.prepare("SELECT status FROM questions WHERE document_id=?").pluck().all(mixed.id)).toEqual(["approved", "approved"]);

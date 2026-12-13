@@ -24,13 +24,13 @@ type QueueControlState = {
   speed?: ExtractionSpeed;
 };
 
-export function Workbench({ initialPage, importOpen = false }: { importOpen?: boolean; initialPage: DocumentListResult }) {
+export function Workbench({ initialPage, initialGroup = "all", importOpen = false }: { importOpen?: boolean; initialPage: DocumentListResult; initialGroup?: DocumentGroup }) {
   const router = useRouter();
   const [importDialogOpen, setImportDialogOpen] = useState(importOpen);
   const [documents, setDocuments] = useState(initialPage.documents);
   const [metadata, setMetadata] = useState(initialPage);
   const [page, setPage] = useState(1);
-  const [activeGroup, setActiveGroup] = useState<DocumentGroup>("all");
+  const [activeGroup, setActiveGroup] = useState<DocumentGroup>(initialGroup);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<DocumentSort>("newest");
   const [refreshing, setRefreshing] = useState(true);
@@ -49,25 +49,39 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
   const [listError, setListError] = useState("");
   const [queueState, setQueueState] = useState<QueueControlState>({ automaticAiReviewEnabled: false, paused: false, pauseReason: null, pausedCount: 0, activeCount: 0, queuedCount: 0 });
   const [queueBusy, setQueueBusy] = useState(false);
-  const [speed, setSpeed] = useState<ExtractionSpeed>();
+  const queueVersionRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
-    const controller = new AbortController();
+    let controller: AbortController | undefined;
     const refresh = async () => {
       if (document.hidden || inFlight) return;
       inFlight = true;
+      const version = queueVersionRef.current;
+      const request = new AbortController();
+      controller = request;
+      const timeout = window.setTimeout(() => request.abort(), 5000);
       try {
         const response = await fetch("/api/extraction-queue?summary=1", {
-          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+          cache: "no-store", signal: request.signal,
         });
         if (!response.ok) throw new Error("速度监控暂不可用");
         const result = await response.json() as Partial<QueueControlState>;
-        if (!cancelled) setSpeed(result.speed);
+        if (!cancelled && version === queueVersionRef.current) {
+          setQueueState({
+            automaticAiReviewEnabled: result.automaticAiReviewEnabled === true,
+            paused: Boolean(result.paused),
+            pauseReason: result.pauseReason ?? null,
+            pausedCount: Number(result.pausedCount ?? 0),
+            activeCount: Number(result.activeCount ?? 0),
+            queuedCount: Number(result.queuedCount ?? 0),
+            speed: result.speed,
+          });
+        }
       } catch {
-        if (!cancelled) setSpeed(undefined);
-      } finally { inFlight = false; }
+        if (!cancelled && version === queueVersionRef.current) setQueueState(previous => ({ ...previous, speed: undefined }));
+      } finally { window.clearTimeout(timeout); inFlight = false; }
     };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 2000);
@@ -75,7 +89,7 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
     document.addEventListener("visibilitychange", visible);
     return () => {
       cancelled = true;
-      controller.abort();
+      controller?.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", visible);
     };
@@ -90,27 +104,13 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
       inFlight = true;
       const version = listVersionRef.current;
       try {
-        const [response, queueResponse] = await Promise.all([
-          fetch(`/api/documents?${new URLSearchParams({ page: String(page), pageSize: "50", group: activeGroup, search, sort })}`, { cache: "no-store", signal: controller.signal }),
-          fetch("/api/extraction-queue?summary=1", { cache: "no-store", signal: controller.signal }),
-        ]);
+        const response = await fetch(`/api/documents?${new URLSearchParams({ page: String(page), pageSize: "50", group: activeGroup, search, sort })}`, { cache: "no-store", signal: controller.signal });
         const result = await response.json().catch(() => ({})) as DocumentListResult & { error?: string };
-        const queue = await queueResponse.json().catch(() => ({})) as Partial<QueueControlState> & { error?: string };
         if (!response.ok || !result.documents) throw new Error(result.error ?? "无法更新试卷状态");
-        if (!queueResponse.ok) throw new Error(queue.error ?? "无法更新识别队列状态");
         if (!cancelled && version === listVersionRef.current) {
           setDocuments(result.documents);
           setMetadata(result);
           if (result.pagination.page !== page) setPage(result.pagination.page);
-          setQueueState({
-            automaticAiReviewEnabled: queue.automaticAiReviewEnabled === true,
-            paused: Boolean(queue.paused),
-            pauseReason: queue.pauseReason ?? null,
-            pausedCount: Number(queue.pausedCount ?? 0),
-            activeCount: Number(queue.activeCount ?? 0),
-            queuedCount: Number(queue.queuedCount ?? 0),
-            speed: queue.speed,
-          });
           const currentIds = new Set(result.documents.map((item) => item.id));
           setSelectedIds((ids) => new Set(Array.from(ids).filter((id) => currentIds.has(id))));
           setListError("");
@@ -144,6 +144,7 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
       });
       const result = await response.json().catch(() => ({})) as QueueControlState & { changed?: number; error?: string };
       if (!response.ok) throw new Error(result.error ?? (action === "pause" ? "暂停队列失败" : "启动队列失败"));
+      queueVersionRef.current++;
       setQueueState(result);
       setDocuments((items) => items.map((item) => {
         if (documentGroup(item) !== "preprocessing") return item;
@@ -203,6 +204,7 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
       });
       const result = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "删除试卷失败");
+      listVersionRef.current++;
       setDocuments((items) => items.filter((document) => document.id !== target.id));
       setTarget(null);
       router.refresh();
@@ -245,7 +247,7 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
       setBatchNotice(`已自动入库 ${result.changed ?? 0} 道无需人工核查的题目；${result.completedDocuments ?? 0} 份试卷已全部完成${result.reviewRequired ? `，仍有 ${result.reviewRequired} 道需人工复核` : ""}。`);
       const skipped = result.skippedDocuments ?? [];
       if (skipped.length) setBatchWarning(`${skipped.length} 份试卷暂未入库：${skipped.map(document => `《${document.name}》${document.reason}`).join("；")}`);
-      if (allPending && (result.completedDocuments ?? 0) > 0 && result.documents.every(document => document.status === "complete") && !skipped.length) setActiveGroup("reviewed");
+      if (allPending && (result.completedDocuments ?? 0) > 0 && result.documents.every(document => document.status === "complete") && !skipped.length) changeGroup("reviewed");
       setSelectedIds(new Set());
       setSelectionMode(false);
       router.refresh();
@@ -271,6 +273,7 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
       });
       const result = await response.json().catch(() => ({})) as { error?: string; deleted?: number; fileDeleteFailures?: number };
       if (!response.ok) throw new Error(result.error ?? "批量删除试卷失败");
+      listVersionRef.current++;
       const deleted = new Set(documentIds);
       setDocuments((items) => items.filter((document) => !deleted.has(document.id)));
       setBatchDeleteOpen(false);
@@ -320,10 +323,18 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
     setError("");
   }
 
-  function selectGroup(group: DocumentGroup) {
-    if (batchAction || deletingMode) return;
+  function changeGroup(group: DocumentGroup) {
+    const url = new URL(window.location.href);
+    if (group === "all") url.searchParams.delete("group");
+    else url.searchParams.set("group", group);
+    window.history.replaceState(null, "", url);
     setActiveGroup(group);
     setPage(1);
+  }
+
+  function selectGroup(group: DocumentGroup) {
+    if (batchAction || deletingMode) return;
+    changeGroup(group);
     setRefreshing(true);
     setSelectedIds(new Set());
     setSelectionMode(false);
@@ -357,7 +368,7 @@ export function Workbench({ initialPage, importOpen = false }: { importOpen?: bo
         <li><b>3</b><div><strong>确认入库</strong><span>检查后保存，随时选题组卷</span></div></li>
       </ol>
     </section>}
-    {!isEmptyLibrary && <><WorkbenchOverview stats={metadata.stats} speed={speed} onSelect={selectGroup} />
+    {!isEmptyLibrary && <><WorkbenchOverview stats={metadata.stats} speed={queueState.speed} onSelect={selectGroup} />
     <section className="wb-library" aria-labelledby="papers-heading">
       <div className="wb-library-heading"><h2 id="papers-heading">试卷管理 <span>{metadata.counts.all.toLocaleString("zh-CN")} 份</span></h2>{refreshing && <span className="wb-sync"><LoaderCircle size={13} className="spin" />同步中</span>}</div>
       <div className="wb-toolbar">

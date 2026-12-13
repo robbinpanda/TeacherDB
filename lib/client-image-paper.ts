@@ -1,10 +1,29 @@
+import { clientId } from "./client-compat";
 import { imagePageBoxes, jpegPagesToPdf, MAX_IMAGE_PAGES, isPaperImage } from "./image-paper";
 
 export type PreparedImagePage = { id: string; sourceName: string; blob: Blob; width: number; height: number };
+
+async function decodeImage(file: File) {
+  if (typeof createImageBitmap === "function") {
+    try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch { /* Some browsers only support a subset of bitmap formats and options. */ }
+  }
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = reject;
+      image.src = url;
+    });
+    return image;
+  } finally { URL.revokeObjectURL(url); }
+}
+
 export async function prepareImagePages(file: File, splitLongImages: boolean): Promise<PreparedImagePage[]> {
   if (!isPaperImage(file) || !file.size || file.size > 20 * 1024 * 1024) throw new Error(`${file.name}：请选择 20 MB 以内的 JPG、PNG 或 WebP 图片`);
-  let bitmap: ImageBitmap;
-  try { bitmap = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  let bitmap: ImageBitmap | HTMLImageElement;
+  try { bitmap = await decodeImage(file); }
   catch { throw new Error(`${file.name}：图片损坏或格式不受支持`); }
   const canvas = document.createElement("canvas");
   const analysis = document.createElement("canvas");
@@ -30,10 +49,13 @@ export async function prepareImagePages(file: File, splitLongImages: boolean): P
       const target = canvas.getContext("2d")!; target.fillStyle = "white"; target.fillRect(0, 0, canvas.width, canvas.height);
       target.drawImage(bitmap, x, y, width, height, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error("无法生成页面图片")), "image/jpeg", .95));
-      pages.push({ id: crypto.randomUUID(), sourceName: file.name, blob, width: canvas.width, height: canvas.height });
+      pages.push({ id: clientId(), sourceName: file.name, blob, width: canvas.width, height: canvas.height });
     }
     return pages;
-  } finally { bitmap.close(); canvas.width = canvas.height = analysis.width = analysis.height = 0; }
+  } finally {
+    if ("close" in bitmap) bitmap.close();
+    canvas.width = canvas.height = analysis.width = analysis.height = 0;
+  }
 }
 
 export async function imagePaperFile(pages: PreparedImagePage[], title: string) {

@@ -34,6 +34,13 @@ test("首次启动的临时纯文本错误、HTML 和网络断开会退避后重
   assert.ok(fixture.calls.every(([url, init]) => url === "/api/documents/id/pages" && init.body === body));
 });
 
+test("需要更改本地配置的 503 不会重复上传", async () => {
+  const fixture = requests([Response.json({ error: "请开启 Python", retryable: false }, { status: 503 })]);
+  await assert.rejects(() => fetchUploadJson("/upload", {}, fixture.options), /请开启 Python/);
+  assert.equal(fixture.calls.length, 1);
+  assert.deepEqual(fixture.delays, []);
+});
+
 test("明确的校验错误和正常 404 不重试，并显示服务端错误", async () => {
   for (const response of [Response.json({ error: "页面图片无效" }, { status: 422 }), new Response("Not found", { status: 404 })]) {
     const fixture = requests([response]);

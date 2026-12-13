@@ -1,14 +1,20 @@
 import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import Database from "better-sqlite3";
-import { appDataDirectory, listFiles } from "./backup-utils.mjs";
+import { loadEnvironment } from "./env.mjs";
+import { checkRuntime } from "./preflight.mjs";
 
+loadEnvironment(process.cwd());
+const report = checkRuntime();
+if (!report.ok) {
+  console.log(JSON.stringify(report, null, 2));
+  process.exit(1);
+}
+const { default: Database } = await import("better-sqlite3");
+const { appDataDirectory, listFiles } = await import("./backup-utils.mjs");
 const dataRoot = appDataDirectory();
 const databasePath = path.join(dataRoot, "teacher-question-bank.sqlite3");
 const filesRoot = path.join(dataRoot, "files");
-const report = { ok: true, checks: {}, warnings: [] };
-const database = new Database(databasePath, { readonly: true, fileMustExist: true });
-try {
+async function checkDatabase(database) {
   const quickCheck = database.pragma("quick_check", { simple: true });
   report.checks.sqlite = quickCheck;
   if (quickCheck !== "ok") report.ok = false;
@@ -265,8 +271,22 @@ try {
   const profiles = database.prepare("SELECT COUNT(*) AS count FROM model_profiles WHERE enabled = 1").get().count;
   report.checks.enabledModelProfiles = profiles;
   if (!profiles) report.warnings.push("没有启用的模型配置");
+}
+
+let database;
+try {
+  await access(databasePath);
+  database = new Database(databasePath, { readonly: true, fileMustExist: true });
+  await checkDatabase(database);
+} catch (error) {
+  if (!database && error.code === "ENOENT") {
+    report.checks.sqlite = "数据库尚未创建，首次启动时会自动初始化";
+  } else {
+    report.ok = false;
+    report.errors.push("数据库检查失败，请确认数据目录并备份后再处理。 " + error.message);
+  }
 } finally {
-  database.close();
+  database?.close();
 }
 
 const writeProbe = path.join(dataRoot, "tmp", `doctor-${crypto.randomUUID()}.tmp`);
@@ -278,7 +298,7 @@ try {
   report.checks.storageWritable = false;
   report.ok = false;
 } finally {
-  await rm(writeProbe, { force: true });
+  await rm(writeProbe, { force: true }).catch(() => report.warnings.push("无法清理写入测试文件"));
 }
 report.checks.dataRoot = dataRoot;
 console.log(JSON.stringify(report, null, 2));

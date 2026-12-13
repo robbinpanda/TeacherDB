@@ -1,4 +1,5 @@
 "use client";
+import { clientId } from "../lib/client-compat";
 import { useUndoDelete } from "./UndoDelete";
 
 import Link from "next/link";
@@ -500,7 +501,7 @@ export function QuestionBank({
     setSelectedVariationIds([]);
     setVariationError("");
     setVariationDiagramMode("auto");
-    setVariationRequestKey(crypto.randomUUID());
+    setVariationRequestKey(clientId());
   }
 
   async function generateVariations() {
@@ -509,7 +510,7 @@ export function QuestionBank({
     setVariationError("");
     let renewRequestKeyOnFailure = false;
     try {
-      const requestKey = variationRequestKey || crypto.randomUUID();
+      const requestKey = variationRequestKey || clientId();
       if (!variationRequestKey) setVariationRequestKey(requestKey);
       const body = variationUncertain && variationPendingBody.current ? variationPendingBody.current : JSON.stringify({
         count: variationCount,
@@ -539,7 +540,7 @@ export function QuestionBank({
       setVariationUncertain(!renewRequestKeyOnFailure);
       if (renewRequestKeyOnFailure) {
         variationPendingBody.current = null;
-        setVariationRequestKey(crypto.randomUUID());
+        setVariationRequestKey(clientId());
       }
     } finally {
       setVariationLoading(false);

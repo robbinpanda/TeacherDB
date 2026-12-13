@@ -31,6 +31,18 @@ for (const failure of [undefined, 'parse', 'ready', 'render', 'encode', 'upload'
   assert.ok(state.canvases.every(c => c.width === 0 && c.height === 0));
 });
 
+test('已保存的页面不会再次渲染，删除或接管后立即释放任务', async () => {
+  for (const stored of [new Set([1, 3]), false]) {
+    const { state, task, canvas } = fixture();
+    const rendered = [];
+    const result = await renderPdfPages(task, async () => stored, async (_, n) => { rendered.push(n); }, canvas);
+    assert.equal(result, stored !== false);
+    assert.deepEqual(rendered, stored ? [2] : []);
+    assert.equal(state.cleaned, rendered.length);
+    assert.equal(state.destroyed, 1);
+  }
+});
+
 test('large PDF pages and browser concurrency stay bounded independently of recognition', () => {
   for(const count of [10,15,20,30,100]) assert.equal(browserPdfConcurrency(count), 2);
   assert.equal(browserPdfConcurrency(1),1);

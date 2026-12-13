@@ -48,7 +48,7 @@ export function useReviewProgress(initialDocument: ReviewDocument, pages: Review
   const missingSourcePageCount = Math.max(0, sourceDocument.pageCount - pageStates.length);
   useEffect(() => {
     const waitingForFinalization = ["queued", "processing", "retry_wait"].includes(job.status ?? "");
-    const waitingForPages = sourceDocument.status === "uploading";
+    const waitingForPages = sourceDocument.status === "uploading" || (!pageStates.length && sourceDocument.status === "failed");
     if (!incompletePageCount && !missingSourcePageCount && !waitingForFinalization && !waitingForPages) return;
     let cancelled = false;
     const controller = new AbortController();
@@ -56,6 +56,12 @@ export function useReviewProgress(initialDocument: ReviewDocument, pages: Review
     const poll = async () => {
       try {
         const response = await fetch(`/api/documents/${sourceDocument.id}/progress`, { cache: "no-store", signal: controller.signal });
+        if (response.status === 404 && !cancelled) {
+          cancelled = true;
+          setProcessorAvailable(false);
+          setJob({ status: "failed", lastError: "原卷已删除或不存在，请返回工作台。" });
+          return;
+        }
         if (!response.ok || cancelled) return;
         const result = progressResponseSchema.parse(await response.json());
         if (cancelled) return;
@@ -94,12 +100,13 @@ export function useReviewProgress(initialDocument: ReviewDocument, pages: Review
       } catch {
         // Startup and temporary network failures are retried without losing review state.
       } finally {
-        if (!cancelled) timer = window.setTimeout(poll, 1000);
+        const idle = ["awaiting_model", "failed"].includes(sourceDocument.status) || job.status === "paused";
+        if (!cancelled) timer = window.setTimeout(poll, idle || document.hidden ? 5000 : 1000);
       }
     };
     void poll();
     return () => { cancelled = true; controller.abort(); window.clearTimeout(timer); };
-  }, [incompletePageCount, job.status, missingSourcePageCount, sourceDocument.id, sourceDocument.status]);
+  }, [incompletePageCount, job.status, missingSourcePageCount, pageStates.length, sourceDocument.id, sourceDocument.status]);
 
   return { sourceDocument, pageStates, setPageStates, job, setJob, recognition, setRecognition, newResultsAvailable, setNewResultsAvailable, processorAvailable };
 }

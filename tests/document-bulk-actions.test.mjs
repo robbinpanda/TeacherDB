@@ -195,6 +195,8 @@ test("只删除试卷来源时清除指向已删除页面的题图来源引用",
     CREATE TABLE question_tags (question_id TEXT, tag_id TEXT);
     CREATE TABLE document_jobs (document_id TEXT);
     CREATE TABLE extraction_runs (document_id TEXT);
+    CREATE TABLE document_preparations (document_id TEXT);
+    INSERT INTO document_preparations VALUES ('a'), ('other');
     INSERT INTO documents VALUES ('a', 'teacher', 'A', 'complete', NULL, 'a.pdf', 'before');
     INSERT INTO pages VALUES ('pa', 'a', 'a-page.jpg');
     INSERT INTO questions VALUES ('qa', 'a');
@@ -207,6 +209,7 @@ test("只删除试卷来源时清除指向已删除页面的题图来源引用",
     timestamp: "after",
   }))();
   assert.deepEqual(new Set(outcome.fileKeys), new Set(["a.pdf", "a-page.jpg"]));
+  assert.deepEqual(sqlite.prepare("SELECT document_id FROM document_preparations").pluck().all(), ["other"]);
   assert.deepEqual(sqlite.prepare("SELECT source_key AS sourceKey, crop_key AS cropKey FROM question_assets").get(), {
     sourceKey: null,
     cropKey: "a-crop.jpg",
