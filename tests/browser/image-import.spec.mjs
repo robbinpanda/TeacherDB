@@ -65,14 +65,22 @@ test('一张长截图自动生成五页，可关闭拆页，坏图片不会清�
  await dialog.getByLabel('选择试卷图片').setInputFiles({name:'长图.png',mimeType:'image/png',buffer});await expect(dialog.locator('.wb-image-pages li')).toHaveCount(1);
 });
 
-test('图片组卷真实保存原卷与分页，沿用现有题库分类和待配置模型流程',async({page,request})=>{
+test('缺少 createImageBitmap 时仍能生成、保存两页图片试卷并保留题库分类',async({page,request})=>{
+ const errors=[];
+ page.on('pageerror',error=>errors.push(error.message));
  await page.addInitScript(() => { delete window.createImageBitmap; });
  const dialog=await openImages(page);await dialog.getByLabel('试卷名称',{exact:true}).fill('图片组卷真实保存');
+ expect(await page.evaluate(()=>typeof window.createImageBitmap)).toBe('undefined');
  await dialog.getByLabel('选择试卷图片').setInputFiles([await picture('页一.png'),await picture('页二.png','#eee')]);
- await expect(dialog.locator('.wb-image-pages li')).toHaveCount(2);
- let id;
- page.on('response',async r=>{if(new URL(r.url()).pathname==='/api/documents'&&r.request().method()==='POST'&&r.ok())id=(await r.json()).id;});
+ await expect.poll(async()=>({
+  pages:await dialog.locator('.wb-image-pages li').count(),
+  alerts:await dialog.getByRole('alert').allTextContents(), errors,
+ })).toEqual({pages:2,alerts:[],errors:[]});
+ const uploaded=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/documents'&&r.request().method()==='POST');
  await dialog.getByRole('button',{name:'开始导入',exact:true}).click();
+ const response=await uploaded;
+ expect(response.ok(),await response.text()).toBeTruthy();
+ const {id}=await response.json();
  await expect(dialog.getByRole('status')).toContainText('原卷已保存');
  expect(id).toBeTruthy();
  const progress=await (await request.get(`/api/documents/${id}/progress`)).json();

@@ -16,8 +16,8 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22.x
           cache: npm
@@ -32,12 +32,15 @@ jobs:
       - run: npm run local:verify -- --node-only
       - if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium firefox webkit
-      - run: npm run test:browser -- compat-import image-import recovery
-      - if: runner.os == 'Linux'
+      - name: Chromium import and recovery
+        run: npm run test:browser -- compat-import image-import recovery
+      - name: Firefox import
+        if: runner.os == 'Linux'
         run: npm run test:browser -- compat-import image-import
         env:
           PLAYWRIGHT_BROWSER: firefox
-      - if: runner.os == 'Linux'
+      - name: WebKit import
+        if: runner.os == 'Linux'
         run: npm run test:browser -- compat-import image-import
         env:
           PLAYWRIGHT_BROWSER: webkit

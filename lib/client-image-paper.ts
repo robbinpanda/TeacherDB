@@ -8,16 +8,20 @@ async function decodeImage(file: File) {
     try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
     catch { /* Some browsers only support a subset of bitmap formats and options. */ }
   }
-  const image = new Image();
-  const url = URL.createObjectURL(file);
-  try {
-    await new Promise<void>((resolve, reject) => {
-      image.onload = () => resolve();
-      image.onerror = reject;
-      image.src = url;
-    });
-    return image;
-  } finally { URL.revokeObjectURL(url); }
+  // Keep the decoded source alive until both canvases have finished drawing.
+  // The fallback reads one size-checked image at a time without a blob URL.
+  const source = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onabort = reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = reject;
+    image.src = source;
+  });
 }
 
 export async function prepareImagePages(file: File, splitLongImages: boolean): Promise<PreparedImagePage[]> {
@@ -54,6 +58,7 @@ export async function prepareImagePages(file: File, splitLongImages: boolean): P
     return pages;
   } finally {
     if ("close" in bitmap) bitmap.close();
+    else bitmap.removeAttribute("src");
     canvas.width = canvas.height = analysis.width = analysis.height = 0;
   }
 }

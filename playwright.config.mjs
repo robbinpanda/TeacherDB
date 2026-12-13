@@ -16,7 +16,8 @@ const baseURL = `http://127.0.0.1:${webPort}`;
 
 export default defineConfig({
   testDir: "./tests/browser", timeout: 30000, workers: 1, retries: 0,
-  outputDir: `tmp/browser-results-${browserName}`, reporter: "list",
+  outputDir: `tmp/browser-results-${browserName}`,
+  reporter: process.env.GITHUB_ACTIONS ? [["list"], ["github"]] : "list",
   use: { baseURL, browserName, headless: true, launchOptions: { executablePath }, trace: "retain-on-failure" },
   webServer: {
     command: `node scripts/run-local.mjs --web-port=${webPort} --api-port=${webPort + 100}`,
