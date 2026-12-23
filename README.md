@@ -103,9 +103,9 @@
 
 <div align="center">
 
-<a href="docs/images/wechat-group.png"><img src="docs/images/wechat-group.png" alt="扫码加入 TeacherDB 使用反馈交流群" width="320"></a>
+<a href="docs/images/wechat-group.png"><img src="https://cdn.jsdelivr.net/gh/robbinpanda/TeacherDB@0f97952a8cc7eb7e1fd9b78cb37ab2c854bbd6ea/docs/images/wechat-group.png" alt="扫码加入 TeacherDB 使用反馈交流群" width="320"></a>
 
-<sub>群二维码在 <b>2026 年 12 月 21 日前</b>有效。过期后可在 <a href="https://github.com/robbinpanda/TeacherDB/issues">GitHub Issues</a> 留言获取新码。</sub>
+<sub>群二维码在 <b>2026 年 12 月 30 日前</b>有效。过期后可在 <a href="https://github.com/robbinpanda/TeacherDB/issues">GitHub Issues</a> 留言获取新码。</sub>
 
 </div>
 
