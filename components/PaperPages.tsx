@@ -13,6 +13,31 @@ export type PaperBlock = {
   minimumBlank: number;
 };
 
+function fitOptionColumns(root: HTMLElement, blocks: HTMLElement[], limit: number) {
+  const grids = blocks.map(block => block.querySelector<HTMLElement>(".paper-options:not(:empty)"));
+  if (!grids.some(Boolean)) return [];
+
+  // Read intrinsic widths in one pass, including the label and rendered KaTeX.
+  // Computed widths and gaps share CSS units even in the zoomed template preview.
+  root.classList.add("paper-sizing-options");
+  const counts = grids.map(grid => {
+    if (!grid) return;
+    if (limit === 1 || grid.querySelector(".math-display") || grid.textContent.includes("\n")) return 1;
+    const style = getComputedStyle(grid);
+    const width = parseFloat(style.width);
+    const gap = parseFloat(style.columnGap);
+    const widest = Math.max(...Array.from(grid.children, option => parseFloat(getComputedStyle(option).width)));
+    // Allow one CSS pixel per cell for fractional grid tracks and print rounding.
+    const fits = (n: number) => n * (widest + 1) + (n - 1) * gap <= width;
+    return limit === 4 && fits(4) ? 4 : fits(2) ? 2 : 1;
+  });
+  root.classList.remove("paper-sizing-options");
+
+  // Apply the same layout to the hidden copy before reading heights for pagination.
+  grids.forEach((grid, index) => grid?.style.setProperty("--paper-option-columns", String(counts[index])));
+  return counts;
+}
+
 export function PaperPages({ className, variables, header, binding, blocks, footerText, showPageNumber, columns }: {
   className: string;
   variables: CSSProperties;
@@ -24,7 +49,10 @@ export function PaperPages({ className, variables, header, binding, blocks, foot
   columns: number;
 }) {
   const measureRef = useRef<HTMLElement>(null);
-  const [pages, setPages] = useState<PaperPageLayout[]>([]);
+  const [{ pages, optionColumns }, setLayout] = useState<{
+    pages: PaperPageLayout[];
+    optionColumns: (number | undefined)[];
+  }>({ pages: [], optionColumns: [] });
   const [ready, setReady] = useState(false);
   useLayoutEffect(() => {
     const root = measureRef.current;
@@ -43,7 +71,10 @@ export function PaperPages({ className, variables, header, binding, blocks, foot
       const gap = parseFloat(getComputedStyle(root.querySelector(".paper-measure-gap")!).height);
       // Leave one CSS pixel for Chromium's mm-to-device-pixel print rounding.
       const available = parseFloat(styles.minHeight) - parseFloat(styles.paddingTop) - parseFloat(styles.paddingBottom) - (footerText || showPageNumber ? 32 : 0) - 1;
-      const measurements = Array.from(body.querySelectorAll<HTMLElement>(".paper-measure-block")).map((element, index) => {
+      const elements = Array.from(body.querySelectorAll<HTMLElement>(".paper-measure-block"));
+      const limit = Number(styles.getPropertyValue("--paper-option-columns")) || 4;
+      const optionColumns = fitOptionColumns(root, elements, limit);
+      const measurements = elements.map((element, index) => {
         const content = element.querySelector<HTMLElement>(".paper-question-content")!;
         return {
           sectionId: blocks[index].sectionId,
@@ -53,7 +84,7 @@ export function PaperPages({ className, variables, header, binding, blocks, foot
           minimumBlank: blocks[index].minimumBlank,
         };
       });
-      setPages(paginatePaper(measurements, available, height(headerElement), gap, columns));
+      setLayout({ pages: paginatePaper(measurements, available, height(headerElement), gap, columns), optionColumns });
       setReady(assetsReady);
     };
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
@@ -83,7 +114,7 @@ export function PaperPages({ className, variables, header, binding, blocks, foot
     if (!block) return null;
     return <section key={`${block.id}-${position}`} className={`paper-question${block.answer ? " paper-answer-question" : ""}`} data-question-id={block.id} data-continuation={item.continuation || undefined}>
       {item.heading && <div className="paper-heading-wrap">{block.heading}</div>}
-      {item.continuation ? <div className="paper-answer-continuation">第 {block.number} 题作答区（续）</div> : <div className="paper-question-content">{block.content}</div>}
+      {item.continuation ? <div className="paper-answer-continuation">第 {block.number} 题作答区（续）</div> : <div className="paper-question-content" style={{ "--paper-option-columns": optionColumns[item.index] } as CSSProperties}>{block.content}</div>}
       {block.answer && <div className="answer-space" aria-label={`第 ${block.number} 题作答留白`} style={{ height: item.blank }} />}
     </section>;
   };
