@@ -12,6 +12,7 @@ test('switching subjects and stages isolates all three libraries and survives re
     { subject: '数学', stage: 'middle', label: '初中', grade: '九年级' },
     { subject: '英语', stage: 'middle', label: '初中', grade: '九年级' },
     { subject: '英语', stage: 'primary', label: '小学', grade: '六年级' },
+    { subject: '信息技术', stage: 'high', label: '高中', grade: '高三' },
   ];
   for (const [i, scope] of scopes.entries()) {
     const id = `scope-ui-${i}`;
@@ -65,6 +66,15 @@ test('switching subjects and stages isolates all three libraries and survives re
     await page.locator('.stage-switch').getByRole('button',{name:'初中',exact:true}).click();
     await expect(page.locator('.question-card')).toHaveCount(1);
     await expect(page.locator('.question-card')).toContainText('初中数学独立题目');
+    await page.getByRole('link', {name:'工作台',exact:true}).click();
+    await page.locator('.scope-trigger').click();
+    await page.locator('.subject-trigger').click();
+    await page.getByRole('option',{name:'信息技术',exact:true}).click();
+    if (!(await page.locator('.stage-switch').isVisible())) await page.locator('.scope-trigger').click();
+    await page.locator('.stage-switch').getByRole('button',{name:'高中',exact:true}).click();
+    await check(scopes[3]);
+    await page.reload();
+    await check(scopes[3]);
     await page.screenshot({path:'tmp/education-scope-browser.png',fullPage:true});
     expect(errors).toEqual([]);
   } finally { db.close(); }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Database from 'better-sqlite3';
-import { documentStageSql, scopeFromCookieHeader, requestEducationScope } from '../lib/education-scope.ts';
-import { stageFromGrade } from '../lib/education-taxonomy.ts';
+import { documentStageSql, scopeFromCookieHeader, requestEducationScope, normalizeEducationScope } from '../lib/education-scope.ts';
+import { stageFromGrade, presetTags, textbookEditions } from '../lib/education-taxonomy.ts';
 import { migrateEducationScopes } from '../db/education-scope-migration.ts';
 import { selectDocumentWindow } from '../lib/document-list.ts';
 
@@ -15,6 +15,19 @@ test('scope cookie and SQL use the same stage classification, including legacy g
   const cookie = `teacher-db-scope=${encodeURIComponent(JSON.stringify({subject:'英语',stage:'primary'}))}`;
   assert.deepEqual(requestEducationScope(new Request('http://localhost/api/documents', {headers:{cookie}})), {subject:'英语',stage:'primary'});
   db.close();
+});
+
+test('information technology scope and aliases do not fall back to mathematics', () => {
+  for (const subject of ['信息技术', '信息科技', '计算机']) {
+    assert.deepEqual(normalizeEducationScope({subject, stage:'high'}), {subject:'信息技术',stage:'high'});
+    assert.deepEqual(requestEducationScope(new Request('http://localhost/?subject='+encodeURIComponent(subject)+'&stage=high')), {subject:'信息技术',stage:'high'});
+    assert.ok(presetTags(subject,'high').includes('算法设计'));
+    assert.ok(textbookEditions(subject,'high').includes('其他版本'));
+  }
+  for (const subject of ['数学', '英语', '物理']) {
+    assert.deepEqual(normalizeEducationScope({subject,stage:'high'}), {subject,stage:'high'});
+  }
+  assert.deepEqual(normalizeEducationScope({subject:'__proto__',stage:'high'}), {subject:'数学',stage:'high'});
 });
 
 test('workbench pages and aggregate counts are isolated before pagination', () => {

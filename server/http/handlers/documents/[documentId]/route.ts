@@ -1,3 +1,4 @@
+import { canonicalEducationSubject } from "../../../../../lib/education-taxonomy";
 import { documentStageSql } from "../../../../../lib/education-scope";
 import { sqliteTransaction } from "../../../../../db";
 import { ensureDatabase } from "../../../../../db/bootstrap";
@@ -114,7 +115,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
     if (payload.name !== undefined) add("name", payload.name.trim());
     if (payload.paperFolderId !== undefined) add("paper_folder_id", payload.paperFolderId || null);
     if (payload.status) add("status", payload.status);
-    if (payload.subject !== undefined) add("subject", payload.subject || null);
+    if (payload.subject !== undefined) add("subject", canonicalEducationSubject(payload.subject) ?? (payload.subject || null));
     if (payload.grade !== undefined) add("grade", payload.grade || null);
     if (payload.year !== undefined) add("source_year", payload.year);
     if (payload.examType !== undefined) add("source_exam_type", payload.examType || null);

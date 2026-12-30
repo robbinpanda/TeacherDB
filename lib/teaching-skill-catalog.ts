@@ -1,4 +1,4 @@
-import { gradesByStage, subjects, stageFromGrade, type EducationSubject } from "./education-taxonomy.ts";
+import { gradesByStage, subjects, stageFromGrade, canonicalEducationSubject, type EducationSubject } from "./education-taxonomy.ts";
 
 export const skillGrades = Object.values(gradesByStage).flat();
 const gradeGuidance = [
@@ -25,17 +25,20 @@ const subjectGuidance: Record<EducationSubject, [string, string, string]> = {
   科学: ["保留观察记录、分类依据、实验步骤、测量数据及安全提示。", "区分生命、物质、地球和工程探究，核对跨领域量纲与控制变量。", "按原卷综合科学范围识读，保留建模假设、证据与论证，不推定地方课程编排。"],
   历史: ["按故事或拓展材料识读人物、时间和事件，不将故事解释补成历史事实。", "完整保留史料、作者、出处、年代与地图图例，区分材料观点和题目提问。", "区分史实、史料立场与解释，保留比较时段、历史概念及论述题评分要求。"],
   地理: ["按位置、环境观察或拓展内容识读，保留方位、地图符号与图例。", "核对经纬度、比例尺、等值线、气候图轴与区域名称。", "保留区域比较、地理过程、时空尺度、统计口径及评价条件。"],
+  信息技术: ["保留操作步骤、界面截图、图形化编程积木及图文对应，按原卷识读内容与课程范围。", "核对代码缩进、大小写、标点、运算符、数据表、流程图及输入输出，不能猜测缺失代码。", "完整保留代码缩进与换行、变量名、运算符、数据类型、算法流程图、表格、输入输出及题设环境；不擅自运行代码、修改原卷或补写答案。"],
   道德与法治: ["保留生活情境、行为主体与选择理由，开放表达不强求唯一措辞。", "完整转录案例、角色、权利义务及材料出处，不以记忆修订原卷法条。", "按原卷政治或道法材料识读概念、论据与设问范围；时效内容只转录并提示复核。"],
 };
 const mathProgression = ["20以内数与运算、位置和图形直观", "数位与表内乘除、长度和时间", "多位数运算、分数初步、周长面积", "小数、运算律、角与图形", "分数运算、简易方程与图形测量", "百分数、比与比例、综合应用", "有理数、代数式、一次方程与几何基础", "整式分式、根式、函数入门与几何推理", "二次关系、圆、相似与统计概率综合", "集合、函数、三角与向量基础", "数列、解析几何、导数与概率深化", "多知识点综合、参数分类与证明"];
 
 export function validateSkillScope(subject: unknown, grade: unknown): { subject: EducationSubject; grade: string } {
-  if (typeof subject !== "string" || !(subjects as readonly string[]).includes(subject) || typeof grade !== "string" || !skillGrades.includes(grade)) throw new Error("请选择有效的学科和具体年级");
-  return { subject: subject as EducationSubject, grade };
+  const canonicalSubject = canonicalEducationSubject(subject);
+  if (!canonicalSubject || typeof grade !== "string" || !skillGrades.includes(grade)) throw new Error("请选择有效的学科和具体年级");
+  return { subject: canonicalSubject, grade };
 }
 
 export function builtInTeachingSkill(subject: string, grade: string) {
   const scope = validateSkillScope(subject, grade);
+  subject = scope.subject;
   const index = skillGrades.indexOf(grade);
   const stage = stageFromGrade(grade);
   const focus = subjectGuidance[scope.subject][stage === "primary" ? 0 : stage === "middle" ? 1 : 2];

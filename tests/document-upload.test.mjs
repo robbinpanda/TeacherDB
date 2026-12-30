@@ -10,6 +10,7 @@ test("导入自动使用目标题库，缺省年级随学段选择，拒绝不�
   assert.deepEqual(resolveUploadDestination({subject:'英语',stage:'primary'},{subject:'英语',grade:'三年级'}),{subject:'英语',grade:'三年级'});
   assert.throws(() => resolveUploadDestination({subject:'英语',stage:'primary'},{subject:'数学',grade:'三年级'}), /学科与目标题库不一致/);
   assert.throws(() => resolveUploadDestination({subject:'英语',stage:'primary'},{grade:'高三'}), /年级不属于/);
+  assert.deepEqual(resolveUploadDestination({subject:'信息技术',stage:'high'},{subject:'计算机',grade:'高二'}),{subject:'信息技术',grade:'高二'});
 });
 
 function database() {

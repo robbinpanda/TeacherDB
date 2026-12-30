@@ -1,4 +1,4 @@
-import { isEducationStage, subjects, type EducationStage } from "./education-taxonomy.ts";
+import { isEducationStage, canonicalEducationSubject, type EducationStage } from "./education-taxonomy.ts";
 
 export type EducationScope = { subject: string; stage: EducationStage };
 export const defaultEducationScope: EducationScope = { subject: "数学", stage: "middle" };
@@ -6,7 +6,7 @@ export const educationScopeCookie = "teacher-db-scope";
 
 export function normalizeEducationScope(value: { subject?: unknown; stage?: unknown }): EducationScope {
   return {
-    subject: typeof value.subject === "string" && (subjects as readonly string[]).includes(value.subject) ? value.subject : defaultEducationScope.subject,
+    subject: canonicalEducationSubject(value.subject) ?? defaultEducationScope.subject,
     stage: isEducationStage(value.stage) ? value.stage : defaultEducationScope.stage,
   };
 }

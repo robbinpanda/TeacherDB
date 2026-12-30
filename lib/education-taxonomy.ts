@@ -6,8 +6,16 @@ export const educationStages = [
 
 export type EducationStage = (typeof educationStages)[number]["value"];
 
-export const subjects = ["数学", "语文", "英语", "物理", "化学", "生物", "科学", "历史", "地理", "道德与法治"] as const;
+export const subjects = ["数学", "语文", "英语", "物理", "化学", "生物", "科学", "历史", "地理", "道德与法治", "信息技术"] as const;
 export type EducationSubject = (typeof subjects)[number];
+
+// Keep canonical subject names stable, including the existing skill identifiers.
+export function canonicalEducationSubject(value: unknown): EducationSubject | undefined {
+  if (typeof value !== "string") return undefined;
+  const subject = value.trim();
+  if (subject === "计算机" || subject === "信息科技") return "信息技术";
+  return subjects.find(item => item === subject);
+}
 
 export const chinaRegions = [
   "全国", "北京", "天津", "河北", "山西", "内蒙古", "辽宁", "吉林", "黑龙江",
@@ -30,6 +38,7 @@ const textbookBySubject: Partial<Record<EducationSubject, string[]>> = {
   历史: ["国家统编版", "人教版"],
   地理: ["人教版", "湘教版", "中图版", "商务星球版"],
   道德与法治: ["国家统编版", "人教版"],
+  信息技术: ["人教版", "浙教版", "教科版", "粤教版"],
 };
 
 export const gradesByStage: Record<EducationStage, string[]> = {
@@ -49,6 +58,7 @@ const commonBySubject: Record<EducationSubject, string[]> = {
   历史: ["中国古代史", "中国近现代史", "世界古代史", "世界近现代史", "史料实证", "综合探究"],
   地理: ["地球与地图", "自然地理", "人文地理", "区域地理", "地理实践力", "综合分析"],
   道德与法治: ["道德修养", "法治观念", "健全人格", "责任意识", "政治认同", "材料分析"],
+  信息技术: ["数据与信息", "算法与程序设计", "信息系统", "计算机网络", "数据处理", "数字素养"],
 };
 
 const mathTags: Record<EducationStage, string[]> = {
@@ -59,6 +69,11 @@ const mathTags: Record<EducationStage, string[]> = {
 
 const stageSpecific: Partial<Record<EducationSubject, Partial<Record<EducationStage, string[]>>>> = {
   数学: mathTags,
+  信息技术: {
+    primary: ["数字设备", "图形化编程", "简单算法", "信息辨别"],
+    middle: ["数据编码", "程序流程", "网络与通信", "信息处理"],
+    high: ["数据编码", "算法设计", "程序设计", "信息系统与网络", "数据分析", "人工智能"],
+  },
   语文: {
     primary: ["拼音", "识字写字", "词句积累", "古诗积累", "记叙文阅读", "习作"],
     middle: ["文言文阅读", "古诗词鉴赏", "说明文阅读", "议论文阅读", "名著阅读", "记叙文写作"],
@@ -84,7 +99,7 @@ export function stageFromGrade(grade?: string | null): EducationStage {
 }
 
 export function presetTags(subject: string, stage: EducationStage) {
-  const safeSubject = subjects.includes(subject as EducationSubject) ? subject as EducationSubject : "数学";
+  const safeSubject = canonicalEducationSubject(subject) ?? "数学";
   return Array.from(new Set([
     ...commonBySubject[safeSubject],
     ...(stageSpecific[safeSubject]?.[stage] ?? []),
@@ -92,7 +107,7 @@ export function presetTags(subject: string, stage: EducationStage) {
 }
 
 export function textbookEditions(subject: string, stage: EducationStage = "middle") {
-  const safeSubject = subjects.includes(subject as EducationSubject) ? subject as EducationSubject : "数学";
+  const safeSubject = canonicalEducationSubject(subject) ?? "数学";
   const editions = textbookBySubject[safeSubject] ?? commonTextbookEditions;
   const stageEditions = safeSubject === "数学" && stage !== "high"
     ? ["人教版", ...editions.filter((edition) => !/^人教[AB]版$/.test(edition))]
