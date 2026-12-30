@@ -1,6 +1,6 @@
 import { getSqlite } from "../../../../db";
 import { ensureDatabase } from "../../../../db/bootstrap";
-import { isEducationStage } from "../../../../lib/education-taxonomy";
+import { canonicalEducationSubject, isEducationStage } from "../../../../lib/education-taxonomy";
 import { getPaperTemplates } from "../../../../lib/paper-template-repository";
 import { normalizePaperStyle, type PaperTemplateConfig } from "../../../../lib/paper-templates";
 import { now, requestOwner } from "../../../../lib/server";
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "模板字段格式无效" }, { status: 400 });
   }
   const name = payload.name?.trim() || "";
-  const subject = payload.subject?.trim() || "数学";
+  const subject = canonicalEducationSubject(payload.subject) ?? (payload.subject?.trim() || "数学");
   if (!name || name.length > 60) return Response.json({ error: "模板名称需为 1-60 个字符" }, { status: 400 });
   if (subject.length > 32 || (payload.description?.length ?? 0) > 500 || (payload.id?.length ?? 0) > 100) {
     return Response.json({ error: "模板字段过长" }, { status: 400 });

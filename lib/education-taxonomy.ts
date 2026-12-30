@@ -10,11 +10,19 @@ export const subjects = ["数学", "语文", "英语", "物理", "化学", "生�
 export type EducationSubject = (typeof subjects)[number];
 
 // Keep canonical subject names stable, including the existing skill identifiers.
+const informationTechnologyAliases = ["计算机", "信息科技"] as const;
+
 export function canonicalEducationSubject(value: unknown): EducationSubject | undefined {
   if (typeof value !== "string") return undefined;
   const subject = value.trim();
-  if (subject === "计算机" || subject === "信息科技") return "信息技术";
+  if ((informationTechnologyAliases as readonly string[]).includes(subject)) return "信息技术";
   return subjects.find(item => item === subject);
+}
+
+/** Existing alias-scoped rows remain readable without changing stored data. */
+export function educationSubjectVariants(value: string): string[] {
+  const canonical = canonicalEducationSubject(value) ?? value;
+  return canonical === "信息技术" ? [canonical, ...informationTechnologyAliases] : [canonical];
 }
 
 export const chinaRegions = [

@@ -212,3 +212,18 @@ test('从指定题目进入正确原页，保存失败仍可修正并重试', as
     await expect(page.locator('.review-save-state')).toHaveText('修改已保存');
   } finally { f.close(); }
 });
+
+test('审核详情保存信息技术别名后显示实际入库学科', async ({page}) => {
+  const f = await fixture();
+  try {
+    await page.goto(`/review/${f.id}`);
+    await page.locator('.review-more-menu summary').click();
+    await page.getByRole('button',{name:/试卷详情/}).click();
+    const subject = page.locator('.document-detail-editor').getByLabel('学科',{exact:true});
+    await subject.fill('计算机');
+    await page.getByRole('button',{name:'保存详情',exact:true}).click();
+    await expect(page.getByText('试卷详情已保存',{exact:true})).toBeVisible();
+    await expect(subject).toHaveValue('信息技术');
+    expect(f.db.prepare('SELECT subject FROM documents WHERE id=?').get(f.id).subject).toBe('信息技术');
+  } finally {f.close();}
+});

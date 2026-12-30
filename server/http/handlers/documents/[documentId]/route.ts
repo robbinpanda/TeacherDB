@@ -70,6 +70,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
     || (payload.error?.length ?? 0) > 4_000) {
     return Response.json({ error: "文档信息字段过长" }, { status: 400 });
   }
+  const normalizedSubject = payload.subject === undefined ? undefined : canonicalEducationSubject(payload.subject) ?? (payload.subject?.trim() ? payload.subject : null);
   const allowedStatuses = new Set<string>(documentStatuses);
   if (payload.status && !allowedStatuses.has(payload.status)) {
     return Response.json({ error: "非法文档状态" }, { status: 400 });
@@ -115,7 +116,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
     if (payload.name !== undefined) add("name", payload.name.trim());
     if (payload.paperFolderId !== undefined) add("paper_folder_id", payload.paperFolderId || null);
     if (payload.status) add("status", payload.status);
-    if (payload.subject !== undefined) add("subject", canonicalEducationSubject(payload.subject) ?? (payload.subject || null));
+    if (normalizedSubject !== undefined) add("subject", normalizedSubject);
     if (payload.grade !== undefined) add("grade", payload.grade || null);
     if (payload.year !== undefined) add("source_year", payload.year);
     if (payload.examType !== undefined) add("source_exam_type", payload.examType || null);
@@ -138,7 +139,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
           WHERE f.id = questions.folder_id AND f.owner_id = d.owner_id
             AND f.subject = COALESCE(NULLIF(d.subject, ''), '数学') AND f.stage = (${documentStageSql()}))`).run(documentId);
     }
-    return { saved: true, status: payload.status ?? document.status } as const;
+    return { saved: true, status: payload.status ?? document.status, ...(normalizedSubject !== undefined ? { subject: normalizedSubject } : {}) } as const;
   });
   if ("error" in outcome) return Response.json({ error: outcome.error }, { status: outcome.statusCode });
   return Response.json(outcome);

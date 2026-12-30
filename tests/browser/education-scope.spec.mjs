@@ -102,3 +102,68 @@ test('import request retains the displayed destination when another tab changes 
   await expect.poll(()=>destination).toEqual({subject:'英语',stage:'primary',grade:'三年级',formSubject:'英语'});
 
 });
+
+test('rapid scope choices preserve the new subject before server refresh returns', async ({page,context}) => {
+  const source = {subject:'数学',stage:'middle'};
+  await context.addCookies([{name:'teacher-db-scope',value:encodeURIComponent(JSON.stringify(source)),url:'http://127.0.0.1:3189'}]);
+  await page.goto('/');
+  await expect(page.locator('.scope-trigger')).toContainText('初中 · 数学');
+  let unblock;
+  const held = new Promise(resolve => { unblock = resolve; });
+  await page.route(request => request.searchParams.has('_rsc'), async route => {
+    await held;
+    await route.continue().catch(()=>undefined);
+  });
+  try {
+    await page.locator('.scope-trigger').click();
+    await page.locator('.subject-trigger').click();
+    await page.getByRole('option',{name:'信息技术',exact:true}).click();
+    await page.locator('.scope-trigger').click();
+    await page.locator('.stage-switch').getByRole('button',{name:'高中',exact:true}).click();
+    const cookie = (await context.cookies()).find(item => item.name === 'teacher-db-scope');
+    expect(JSON.parse(decodeURIComponent(cookie.value))).toEqual({subject:'信息技术',stage:'high'});
+  } finally {
+    unblock();
+    await page.unrouteAll({behavior:'wait'});
+  }
+  await expect(page.locator('.scope-trigger')).toContainText('高中 · 信息技术');
+  await page.reload();
+  await expect(page.locator('.scope-trigger')).toContainText('高中 · 信息技术');
+});
+
+test('metadata and tag APIs keep information technology aliases in the same scope', async ({request}) => {
+  const owner = 'education-scope-browser';
+  const db = new Database(path.join(process.env.JIANTI_E2E_DATA_DIR, 'teacher-question-bank.sqlite3'));
+  const stamp = new Date().toISOString(), id = 'scope-api-it-test';
+  try {
+    db.prepare("INSERT INTO documents (id,owner_id,name,mime_type,status,page_count,subject,grade,created_at,updated_at) VALUES (?,?,'测试原卷','application/pdf','complete',0,'数学','高二',?,?)").run(id,owner,stamp,stamp);
+    const headers = {'oai-authenticated-user-id':owner};
+    db.prepare("INSERT INTO tag_catalog (id,owner_id,subject,stage,name,created_at) VALUES ('legacy-alias-tag',?,'信息科技','high','历史别名标签',?)").run(owner,stamp);
+    db.prepare("INSERT INTO tag_catalog (id,owner_id,subject,stage,name,created_at) VALUES ('another-owner-tag','scope-unrelated-owner','计算机','high','其他教师标签',?)").run(stamp);
+    const metadata = await request.patch('/api/documents/'+id,{headers,data:{subject:'计算机'}});
+    expect(metadata.ok()).toBeTruthy();
+    expect(db.prepare('SELECT subject FROM documents WHERE id=?').get(id).subject).toBe('信息技术');
+    const tag = await request.post('/api/tag-catalog',{headers,data:{subject:'计算机',stage:'high',name:'合成代码测试标签'}});
+    expect(tag.status()).toBe(201);
+    const canonical = await request.get('/api/tag-catalog?subject='+encodeURIComponent('信息技术')+'&stage=high',{headers});
+    const tags = (await canonical.json()).tags;
+    expect(tags).toContainEqual({name:'合成代码测试标签',isPreset:false});
+    expect(tags).toContainEqual({name:'历史别名标签',isPreset:false});
+    expect(tags).not.toContainEqual({name:'其他教师标签',isPreset:false});
+    const legacy = await request.get('/api/tag-catalog?subject='+encodeURIComponent('信息科技')+'&stage=high',{headers});
+    expect((await legacy.json()).tags).toEqual(tags);
+    expect(db.prepare('SELECT subject FROM tag_catalog WHERE owner_id=? AND name=?').get(owner,'合成代码测试标签').subject).toBe('信息技术');
+    expect((await metadata.json()).subject).toBe('信息技术');
+  } finally {db.close();}
+});
+
+test('paper template aliases are saved and discovered in the canonical scope', async ({request}) => {
+  const headers = {'oai-authenticated-user-id':'education-scope-browser'};
+  const config = {notice:'', infoFields:[], compact:false, sections:[{id:'code',title:'程序设计',scoreDetail:'每题 5 分',acceptedTypes:['answer'],defaultScore:5}]};
+  const created = await request.post('/api/paper-templates',{headers,data:{id:'scope-alias-template',subject:'信息科技',stage:'high',name:'合成模板',config}});
+  expect(created.status()).toBe(201);
+  const canonical = await request.get('/api/paper-templates?subject='+encodeURIComponent('信息技术')+'&stage=high',{headers});
+  expect((await canonical.json()).templates).toEqual(expect.arrayContaining([expect.objectContaining({id:'scope-alias-template',subject:'信息技术'})]));
+  const alias = await request.get('/api/paper-templates?subject='+encodeURIComponent('计算机')+'&stage=high',{headers});
+  expect((await alias.json()).templates).toEqual(expect.arrayContaining([expect.objectContaining({id:'scope-alias-template',subject:'信息技术'})]));
+});
