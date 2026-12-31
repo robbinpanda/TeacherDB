@@ -238,11 +238,12 @@ test("完形填空无独立题干时保留原卷空格、独立选项、审核�
     expectedImageCount:0,missingImages:[],unlocatedImages:false,needsHumanReview:false }));
   let protocolReceived=false;
   let reextractOptions=questions[1].options;
+  let reextractStem="";
   const model=createServer(async(req,res)=>{
     let body="";for await(const part of req) body+=part;
     if (!JSON.parse(body).stream) {
       res.writeHead(200,{"content-type":"application/json"});
-      res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({...questions[1],options:reextractOptions})}}]}));
+      res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({...questions[1],stem:reextractStem,options:reextractOptions})}}]}));
       return;
     }
     protocolReceived ||= body.includes("sharedMaterial") && body.includes("data:image/");
@@ -275,8 +276,22 @@ test("完形填空无独立题干时保留原卷空格、独立选项、审核�
     const recognition=(await valid.json()).recognition;
     expect(recognition.stem).toBe(second.stem);
     expect(recognition.options).toEqual(second.options);
+    for (const stray of ["How did the boats move?", "Select the answer for (1) __."]) {
+      reextractStem=stray;
+      const rejected=await recognize();
+      expect(rejected.status()).toBe(422);
+      const body=await rejected.json();
+      expect(body.error).toContain("原卷空格");
+      expect(body.recognition).toBeUndefined(); // no replacement to preview or apply
+    }
     reextractOptions=[];
-    expect((await recognize()).status()).toBe(422);
+    for (const stem of ["", "How did the boats move?"]) {
+      reextractStem=stem;
+      expect((await recognize()).status()).toBe(422);
+    }
+    const persisted=(await(await request.get("/api/questions?q=Cedar")).json()).questions.find(q=>q.id===second.id);
+    expect(persisted.stem).toBe(second.stem);
+    expect(persisted.options).toEqual(second.options);
     await page.goto("/papers/new?ids="+second.id);await page.getByRole("button",{name:"保存试卷"}).click();
     await expect(page).toHaveURL(/\/papers\/(?!new)[^/]+$/);
     const paper=page.url().split("/").at(-1);

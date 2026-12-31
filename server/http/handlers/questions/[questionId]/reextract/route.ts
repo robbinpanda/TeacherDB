@@ -130,6 +130,11 @@ export async function POST(request: Request, context: { params: Promise<{ questi
       return { key: String(option.key ?? "").trim(), content: String(option.content ?? "").trim() };
     }).filter((option) => option.key || option.content) : [];
     const shared = splitSharedMaterial(question.stem);
+    // An options-only child already has a source-bound target. A new prose
+    // stem may describe a different blank; don't offer that as a replacement.
+    if (shared?.blankMarker !== undefined && stem) {
+      return Response.json({ error: "识别到的题干与已保存的原卷空格不一致，请核对题号并重新框选该题的选项" }, { status: 422 });
+    }
     const material = attachSharedMaterial(stem, shared, question.number, { type, options });
     if (!stem && (!shared?.blankMarker || material.incomplete || !material.stem)) {
       return Response.json({ error: "新题框未识别到题干，或原卷空格定位及选项不完整，请调整框选范围" }, { status: 422 });
