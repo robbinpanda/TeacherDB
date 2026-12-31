@@ -224,3 +224,51 @@ test("阅读材料题从原卷导入后可按材料搜索，单题组卷保留�
     expect(xml.split(passage)).toHaveLength(2);expect(xml).toContain("When does it leave?");expect(xml).not.toContain("What colour");
   } finally {model.close();model.closeAllConnections();}
 });
+
+test("完形填空无独立题干时保留原卷空格、独立选项、审核和单题导出", async ({ page, request }) => {
+  test.setTimeout(90000);
+  const passage = "At Cedar Quay (1) __ boats moved (2) __.";
+  const lines = [passage,"1. A. green B. purple","2. A. quietly B. noisily","Answers: 1. A  2. A"];
+  const image = await sharp(Buffer.from('<svg width="650" height="600" xmlns="http://www.w3.org/2000/svg"><rect width="650" height="600" fill="white"/>' +
+    lines.map((line,i)=>`<text x="20" y="${60+i*50}" font-size="20">${line}</text>`).join("") + "</svg>")).jpeg().toBuffer();
+  const questions = [
+    { number:"1", type:"single", stem:"", options:[{key:"A",content:"green"},{key:"B",content:"purple"}], answer:"A" },
+    { number:"2", type:"single", stem:"", options:[{key:"A",content:"quietly"},{key:"B",content:"noisily"}], answer:"A" }
+  ].map(q => ({ ...q, sharedMaterial:{firstNumber:"1",text:passage,blankMarker:`(${q.number}) __`}, analysis:"", firstLinePage:1, assets:[], tags:[],
+    expectedImageCount:0,missingImages:[],unlocatedImages:false,needsHumanReview:false }));
+  let protocolReceived=false;
+  const model=createServer(async(req,res)=>{
+    let body="";for await(const part of req) body+=part;
+    protocolReceived ||= body.includes("sharedMaterial") && body.includes("data:image/");
+    res.writeHead(200,{"content-type":"text/event-stream"});
+    for(const record of [{event:"meta",questionCount:2},...questions.map(question=>({event:"question",question})),{event:"done"}])
+      res.write("data: "+JSON.stringify({choices:[{delta:{content:JSON.stringify(record)+"\n"}}]})+"\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  model.listen(0,"127.0.0.1");await once(model,"listening");
+  try {
+    const profile=await request.post("/api/model-profiles",{data:{service:"custom",displayName:"本机完形模拟",provider:"openai-chat-completions",model:"cloze-fixture",baseUrl:`http://127.0.0.1:${model.address().port}/v1`,apiKey:"fixture-only"}});
+    expect(profile.ok(),await profile.text()).toBeTruthy();
+    const {id}=await upload(page,{name:"原创完形.pdf",mimeType:"application/pdf",buffer:Buffer.from(jpegPagesToPdf([{width:650,height:600,bytes:image}]))});
+    await verifyProgress(request,id,"reviewing",1);
+    expect(protocolReceived).toBeTruthy();
+    await page.goto("/review/"+id);
+    await expect(page.getByText("At Cedar Quay",{exact:false}).first()).toBeVisible();
+    await page.getByRole("button",{name:"确认入库",exact:true}).click();
+    await page.getByRole("button",{name:/第 2 题 ·/}).click();
+    await page.getByRole("button",{name:"确认入库",exact:true}).click();
+    await page.reload();
+    const results=await(await request.get("/api/questions?q=Cedar")).json();
+    const items=results.questions.filter(q=>q.source.documentId===id);
+    expect(items).toHaveLength(2);
+    const second=items.find(q=>q.number==="2");
+    expect(second.stem).toContain(passage);expect(second.stem).toContain("原卷空格：(2) __");expect(second.answer).toBe("A");expect(second.options.map(o=>o.content)).toEqual(["quietly","noisily"]);
+    await page.goto("/papers/new?ids="+second.id);await page.getByRole("button",{name:"保存试卷"}).click();
+    await expect(page).toHaveURL(/\/papers\/(?!new)[^/]+$/);
+    const paper=page.url().split("/").at(-1);
+    const docx=await request.get(`/api/papers/${paper}/docx`);
+    expect(docx.ok()).toBeTruthy();
+    const xml=zipEntry(await docx.body(),"word/document.xml").toString("utf8");
+    expect(xml).toContain("At Cedar Quay");expect(xml).toContain("原卷空格：");expect(xml).toContain("quietly");expect(xml).not.toContain("purple");
+  } finally {model.close();model.closeAllConnections();}
+});

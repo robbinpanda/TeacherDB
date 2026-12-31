@@ -191,3 +191,22 @@ test("英语阅读和物理实验组：保留原编号、题型和单位，单�
   const incomplete = normalizeStreamedQuestion({number:"2",type:"answer",stem:"Which curve?",sharedMaterial:{text:"Unreadable legend"},needsHumanReview:false},{pageCount:1,allowedTags:[]});
   assert.equal(incomplete.needsHumanReview,true);assert.ok(incomplete.stem.includes("Unreadable legend"));assert.equal(splitSharedMaterial(incomplete.stem),null);
 });
+
+test("无独立正文的完形填空必须有唯一原文空格定位，不能混入另一题的选项", async () => {
+  const passage = "Pine Quay had (1) __ boats. Each ran (2) __.";
+  const make = (number, marker, text=passage, options=[]) => ({...normalizeStreamedQuestion({
+    number,type:"single",stem:"",sharedMaterial:{firstNumber:"1",text,blankMarker:marker},options,needsHumanReview:false
+  },{pageCount:1,allowedTags:[]}),source:{documentId:"cloze"}});
+  const first = make("1","(1) __",passage,[{key:"A",content:"first-choice"}]);
+  const second = make("2","(2) __",passage,[{key:"A",content:"quietly"},{key:"B",content:"slowly"}]);
+  assert.equal(second.needsHumanReview,false);
+  assert.equal(splitSharedMaterial(second.stem).child,"原卷空格：(2) __");
+  assert.equal(second.options.length,2);
+  for (const invalid of [make("2","(1) __"),make("2","(2) __",passage+" (2) __"),make("2","2"),make("2","2__","Pine Quay 12__"),make("2","(2) __","Pine Quay")]) {
+    assert.equal(invalid.stem,""); assert.equal(invalid.needsHumanReview,true);
+  }
+  const settings = normalizePaperSettings({},[second]);
+  const xml = zipEntry((await buildPaperDocx({title:"Cloze",subtitle:"",questions:[second],settings,includeAnswers:false,images:new Map()})).bytes,"word/document.xml").toString();
+  assert.match(xml,/Pine Quay/); assert.match(xml,/原卷空格.*?\(2\)/s); assert.match(xml,/quietly/); assert.doesNotMatch(xml,/first-choice/);
+  assert.equal(splitSharedMaterial(first.stem).text,splitSharedMaterial(second.stem).text);
+});

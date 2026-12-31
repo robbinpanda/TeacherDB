@@ -9,9 +9,24 @@ export function attachSharedMaterial(stem: string, raw: unknown, number: string)
   const item = typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const text = typeof item.text === "string" ? item.text.trim() : "";
   const first = item.firstNumber;
-  // Shared prose alone is not a child question. Leave the stem empty so the normal
-  // missing-question recovery path does not mark an unreadable prompt complete.
-  if (!stem.trim()) return { stem, incomplete: true };
+  // Cloze rows sometimes consist only of the original number and options.
+  // Accept that shape only when a literal, unique, numbered blank in the same
+  // material anchors this child. Do not use an arbitrary number in prose.
+  const marker = typeof item.blankMarker === "string" ? item.blankMarker.trim() : "";
+  if (!stem.trim()) {
+    const occurrences = marker ? text.split(marker).length - 1 : 0;
+    const start = text.indexOf(marker);
+    const joinsNumber = /\d/.test(text[start - 1] ?? "") || /\d/.test(text[start + marker.length] ?? "");
+    const digits = marker.match(/\d+/g);
+    const hasBlank = /[_＿]{2,}|[—–]{2,}/.test(marker);
+    const onlyBlankNotation = /^[\d\s_＿—–()（）\[\]【】.、-]+$/.test(marker);
+    if (marker.length > 60 || occurrences !== 1 || joinsNumber || !hasBlank || !onlyBlankNotation ||
+        digits?.length !== 1 || digits[0] !== number ||
+        typeof first !== "string" || !/^[1-9]\d{0,5}$/.test(first) || Number(first) > Number(number)) {
+      return { stem, incomplete: true };
+    }
+    stem = "原卷空格：" + marker;
+  }
   if (typeof first !== "string" || !/^[1-9]\d{0,5}$/.test(first) ||
       Number(first) > Number(number) || !text || text.includes(boundary.trim()) ||
       text.length + stem.length + 40 > 50_000) {
