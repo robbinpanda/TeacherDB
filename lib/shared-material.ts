@@ -4,7 +4,7 @@
 const header = /^【共用材料·原题([1-9]\d{0,5})起】\n/;
 const boundary = "\n【本题】\n";
 
-export function attachSharedMaterial(stem: string, raw: unknown, number: string) {
+export function attachSharedMaterial(stem: string, raw: unknown, number: string, choice?: { type: unknown; options: unknown }) {
   if (raw == null) return { stem, incomplete: false };
   const item = typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const text = typeof item.text === "string" ? item.text.trim() : "";
@@ -20,7 +20,13 @@ export function attachSharedMaterial(stem: string, raw: unknown, number: string)
     const digits = marker.match(/\d+/g);
     const hasBlank = /[_＿]{2,}|[—–]{2,}/.test(marker);
     const onlyBlankNotation = /^[\d\s_＿—–()（）\[\]【】.、-]+$/.test(marker);
-    if (marker.length > 60 || occurrences !== 1 || joinsNumber || !hasBlank || !onlyBlankNotation ||
+    const options = Array.isArray(choice?.options) ? choice.options : [];
+    const keys = options.map(option => typeof option?.key === "string" ? option.key.trim() : "");
+    const validChoices = (choice?.type === "single" || choice?.type === "multiple") &&
+      options.length >= 2 && options.length <= 20 &&
+      keys.every(Boolean) && new Set(keys).size === keys.length &&
+      options.every(option => typeof option?.content === "string" && option.content.trim());
+    if (!validChoices || marker.length > 60 || occurrences !== 1 || joinsNumber || !hasBlank || !onlyBlankNotation ||
         digits?.length !== 1 || digits[0] !== number ||
         typeof first !== "string" || !/^[1-9]\d{0,5}$/.test(first) || Number(first) > Number(number)) {
       return { stem, incomplete: true };
@@ -43,5 +49,6 @@ export function splitSharedMaterial(stem: string) {
   if (!match || end < 0) return null;
   const text = stem.slice(match[0].length, end);
   const child = stem.slice(end + boundary.length);
-  return text.trim() && child.trim() ? { firstNumber: match[1], text, child } : null;
+  const blankMarker = child.startsWith("原卷空格：") ? child.slice("原卷空格：".length) : undefined;
+  return text.trim() && child.trim() ? { firstNumber: match[1], text, child, blankMarker } : null;
 }

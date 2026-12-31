@@ -194,17 +194,19 @@ test("英语阅读和物理实验组：保留原编号、题型和单位，单�
 
 test("无独立正文的完形填空必须有唯一原文空格定位，不能混入另一题的选项", async () => {
   const passage = "Pine Quay had (1) __ boats. Each ran (2) __.";
-  const make = (number, marker, text=passage, options=[]) => ({...normalizeStreamedQuestion({
+  const make = (number, marker, text=passage, options=[{key:"A",content:"a"},{key:"B",content:"b"}]) => ({...normalizeStreamedQuestion({
     number,type:"single",stem:"",sharedMaterial:{firstNumber:"1",text,blankMarker:marker},options,needsHumanReview:false
   },{pageCount:1,allowedTags:[]}),source:{documentId:"cloze"}});
-  const first = make("1","(1) __",passage,[{key:"A",content:"first-choice"}]);
+  const first = make("1","(1) __",passage,[{key:"A",content:"first-choice"},{key:"B",content:"other-choice"}]);
   const second = make("2","(2) __",passage,[{key:"A",content:"quietly"},{key:"B",content:"slowly"}]);
   assert.equal(second.needsHumanReview,false);
   assert.equal(splitSharedMaterial(second.stem).child,"原卷空格：(2) __");
   assert.equal(second.options.length,2);
-  for (const invalid of [make("2","(1) __"),make("2","(2) __",passage+" (2) __"),make("2","2"),make("2","2__","Pine Quay 12__"),make("2","(2) __","Pine Quay")]) {
+  for (const invalid of [make("2","(1) __"),make("2","(2) __",passage+" (2) __"),make("2","2"),make("2","2__","Pine Quay 12__"),make("2","(2) __","Pine Quay"),make("2","(2) __",passage,[])]) {
     assert.equal(invalid.stem,""); assert.equal(invalid.needsHumanReview,true);
   }
+  const invalidType=normalizeStreamedQuestion({number:"2",type:"answer",stem:"",sharedMaterial:{firstNumber:"1",text:passage,blankMarker:"(2) __"},options:second.options},{pageCount:1,allowedTags:[]});
+  assert.equal(invalidType.stem,"");assert.equal(invalidType.needsHumanReview,true);
   const settings = normalizePaperSettings({},[second]);
   const xml = zipEntry((await buildPaperDocx({title:"Cloze",subtitle:"",questions:[second],settings,includeAnswers:false,images:new Map()})).bytes,"word/document.xml").toString();
   assert.match(xml,/Pine Quay/); assert.match(xml,/原卷空格.*?\(2\)/s); assert.match(xml,/quietly/); assert.doesNotMatch(xml,/first-choice/);

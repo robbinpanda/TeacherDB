@@ -237,8 +237,14 @@ test("完形填空无独立题干时保留原卷空格、独立选项、审核�
   ].map(q => ({ ...q, sharedMaterial:{firstNumber:"1",text:passage,blankMarker:`(${q.number}) __`}, analysis:"", firstLinePage:1, assets:[], tags:[],
     expectedImageCount:0,missingImages:[],unlocatedImages:false,needsHumanReview:false }));
   let protocolReceived=false;
+  let reextractOptions=questions[1].options;
   const model=createServer(async(req,res)=>{
     let body="";for await(const part of req) body+=part;
+    if (!JSON.parse(body).stream) {
+      res.writeHead(200,{"content-type":"application/json"});
+      res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({...questions[1],options:reextractOptions})}}]}));
+      return;
+    }
     protocolReceived ||= body.includes("sharedMaterial") && body.includes("data:image/");
     res.writeHead(200,{"content-type":"text/event-stream"});
     for(const record of [{event:"meta",questionCount:2},...questions.map(question=>({event:"question",question})),{event:"done"}])
@@ -263,6 +269,14 @@ test("完形填空无独立题干时保留原卷空格、独立选项、审核�
     expect(items).toHaveLength(2);
     const second=items.find(q=>q.number==="2");
     expect(second.stem).toContain(passage);expect(second.stem).toContain("原卷空格：(2) __");expect(second.answer).toBe("A");expect(second.options.map(o=>o.content)).toEqual(["quietly","noisily"]);
+    const recognize = () => request.post(`/api/questions/${second.id}/reextract`,{data:{regions:[{page:1,bbox:{x:5,y:5,width:90,height:90}}]}});
+    const valid=await recognize();
+    expect(valid.ok(),await valid.text()).toBeTruthy();
+    const recognition=(await valid.json()).recognition;
+    expect(recognition.stem).toBe(second.stem);
+    expect(recognition.options).toEqual(second.options);
+    reextractOptions=[];
+    expect((await recognize()).status()).toBe(422);
     await page.goto("/papers/new?ids="+second.id);await page.getByRole("button",{name:"保存试卷"}).click();
     await expect(page).toHaveURL(/\/papers\/(?!new)[^/]+$/);
     const paper=page.url().split("/").at(-1);

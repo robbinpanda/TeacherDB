@@ -139,7 +139,7 @@ function normalizeQuestionValue(
     : sourcePages[0] ?? questionAssetPage ?? 1;
   const type = (["single", "multiple", "fill", "answer"].includes(String(item.type)) ? String(item.type) : "answer") as QuestionType;
   const hasMissingImages = Array.isArray(item.missingImages) && item.missingImages.length > 0 || item.unlocatedImages === true;
-  const material = attachSharedMaterial(stripLeadingQuestionNumber(String(item.stem ?? ""), number), item.sharedMaterial, number);
+  const material = attachSharedMaterial(stripLeadingQuestionNumber(String(item.stem ?? ""), number), item.sharedMaterial, number, { type: item.type, options: item.options });
   const needsHumanReview = material.incomplete || modelNeedsHumanReview(item.needsHumanReview) || hasMissingImages;
   return {
     id: crypto.randomUUID(),
