@@ -1,9 +1,9 @@
 import type Database from "better-sqlite3";
 import { documentScopeSql, type EducationScope } from "./education-scope.ts";
-import { educationStages, gradesByStage } from "./education-taxonomy.ts";
+import { educationStages, gradesByStage, canonicalEducationSubject } from "./education-taxonomy.ts";
 
 export function resolveUploadDestination(scope: EducationScope, metadata: { subject?: unknown; grade?: unknown }) {
-  if (metadata.subject && metadata.subject !== scope.subject) {
+  if (metadata.subject && (canonicalEducationSubject(metadata.subject) ?? metadata.subject) !== scope.subject) {
     throw new Error("试卷学科与目标题库不一致，请关闭导入窗口后重新选择目标题库");
   }
   const grade = metadata.grade || educationStages.find(item => item.value === scope.stage)!.defaultGrade;

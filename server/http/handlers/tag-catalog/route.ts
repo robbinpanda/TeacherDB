@@ -1,5 +1,6 @@
 import { getSqlite } from "../../../../db";
 import { ensureDatabase } from "../../../../db/bootstrap";
+import { canonicalEducationSubject } from "../../../../lib/education-taxonomy";
 import { getTagCatalog, validTagScope } from "../../../../lib/tag-catalog";
 import { now, requestOwner } from "../../../../lib/server";
 import { readJsonPayload } from "../../../../lib/request-payload";
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
     || (payload.name !== undefined && typeof payload.name !== "string")) {
     return Response.json({ error: "标签字段格式无效" }, { status: 400 });
   }
-  const subject = payload.subject?.trim() || "数学";
+  const subject = canonicalEducationSubject(payload.subject) ?? (payload.subject?.trim() || "数学");
   const stage = payload.stage || "middle";
   const name = payload.name?.trim().replace(/^#/, "") || "";
   if (!validTagScope(stage)) return Response.json({ error: "学段无效" }, { status: 400 });

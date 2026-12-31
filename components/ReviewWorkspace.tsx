@@ -585,8 +585,13 @@ export function ReviewWorkspace({
 
   async function saveDocumentDetails() {
     setDetailMessage("正在保存…");
+    const submittedSubject = documentMeta.subject;
     const response = await fetch(`/api/documents/${sourceDocument.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...documentMeta, year: documentMeta.year ? Number(documentMeta.year) : null }) });
-    const result = await response.json().catch(() => ({})) as { error?: string };
+    const result = await response.json().catch(() => ({})) as { error?: string; subject?: string | null };
+    if (response.ok && result.subject !== undefined) {
+      // Do not overwrite a newer edit made while the request was in flight.
+      setDocumentMeta(current => current.subject === submittedSubject ? { ...current, subject: result.subject ?? "" } : current);
+    }
     setDetailMessage(response.ok ? "试卷详情已保存" : result.error ?? "保存失败");
   }
 

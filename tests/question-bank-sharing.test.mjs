@@ -64,6 +64,14 @@ test("共享包校验接受结构正确且图片签名匹配的包", () => {
   assert.equal(value.questions[0].assets[0].mimeType, "image/png");
 });
 
+test("共享包导入统一信息技术同义学科名称", () => {
+  const original = readQuestionPackage(packageBytes()).questions[0].source;
+  for (const subject of ["信息技术", "计算机", "信息科技"]) {
+    const value = readQuestionPackage(packageBytes({question:{source:{...original,subject}}}));
+    assert.equal(value.questions[0].source.subject, "信息技术");
+  }
+});
+
 test("共享包拒绝伪装成图片的任意内容，即使哈希正确", () => {
   const fake = Buffer.from("<script>alert(1)</script>");
   assert.throws(() => readQuestionPackage(packageBytes({ question: { assets: [{

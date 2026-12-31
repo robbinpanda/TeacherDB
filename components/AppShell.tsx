@@ -1,5 +1,5 @@
 "use client";
-import { educationScopeCookie, normalizeEducationScope, type EducationScope } from "../lib/education-scope";
+import { educationScopeCookie, normalizeEducationScope, scopeFromCookieHeader, type EducationScope } from "../lib/education-scope";
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -99,8 +99,14 @@ export function AppShell({ children, initialMode, initialScope }: { children: Re
   }, [scopeOpen, subjectOpen]);
 
   const scope = useMemo<EducationScopeValue>(() => {
-    const change = (next: EducationScope) => {
-      if (next.subject === subject && next.stage === stage) return;
+    const change = (patch: Partial<EducationScope>) => {
+      // The cookie is written synchronously; initialScope can still belong to an
+      // earlier server refresh when the teacher changes the other axis.
+      const cookie = document.cookie;
+      const current = cookie.split(";").some(item => item.trim().startsWith(`${educationScopeCookie}=`))
+        ? scopeFromCookieHeader(cookie) : { subject, stage };
+      const next = { ...current, ...patch };
+      if (next.subject === current.subject && next.stage === current.stage) return;
       setScopeOpen(false);
       setSubjectOpen(false);
       document.cookie = `${educationScopeCookie}=${encodeURIComponent(JSON.stringify(next))}; Path=/; Max-Age=31536000; SameSite=Lax`;
@@ -112,7 +118,7 @@ export function AppShell({ children, initialMode, initialScope }: { children: Re
         router.refresh();
       });
     };
-    return { subject, stage, setSubject: value => change({ subject: value, stage }), setStage: value => change({ subject, stage: value }) };
+    return { subject, stage, setSubject: value => change({ subject: value }), setStage: value => change({ stage: value }) };
   }, [stage, subject, pathname, router]);
 
   const modeValue = useMemo<TeacherModeValue>(() => ({

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
+import { canonicalEducationSubject } from "./education-taxonomy.ts";
 import type { QuestionType, VariationReview } from "./types";
 
 export const QUESTION_PACKAGE_MIME = "application/vnd.jianti.question-bank+gzip";
@@ -157,6 +158,7 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
       reviewer: nullableText(rawReview.reviewer, "审校模型", 100),
     };
   }
+  const sourceSubject = text(source.subject, "学科", 32, true);
   return {
     externalId: text(item.externalId, "题目标识", 100, true),
     parentExternalId: nullableText(item.parentExternalId, "原题标识", 100),
@@ -173,7 +175,7 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
     source: {
       documentKey: text(source.documentKey, "来源标识", 100, true),
       documentName: text(source.documentName, "来源名称", 180, true),
-      subject: text(source.subject, "学科", 32, true),
+      subject: canonicalEducationSubject(sourceSubject) ?? sourceSubject,
       grade: text(source.grade, "年级", 32, true),
       year: nullableYear(source.year),
       examType: nullableText(source.examType, "考试类型", 80),
