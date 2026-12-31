@@ -1,6 +1,8 @@
+import { normalizeStreamedQuestion } from "../lib/document-extraction.ts";
+import { splitSharedMaterial } from "../lib/shared-material.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inflateRawSync } from "node:zlib";
+import { zipEntry } from "./helpers/zip-entry.mjs";
 import { normalizePaperSettings } from "../lib/paper-templates.ts";
 import { buildPaperDocx, richTextLines } from "../lib/word-export.ts";
 import { latexToOmml, serializeXml } from "../lib/word-math.ts";
@@ -16,30 +18,6 @@ function assertWellFormed(xml) {
     else stack.push(match[2]);
   }
   assert.deepEqual(stack, []);
-}
-
-/** Read one stored or deflated entry from a zip without a zip dependency. */
-function zipEntry(bytes, name) {
-  const buffer = Buffer.from(bytes);
-  let offset = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-  const entries = buffer.readUInt16LE(offset + 10);
-  offset = buffer.readUInt32LE(offset + 16);
-  for (let index = 0; index < entries; index++) {
-    const method = buffer.readUInt16LE(offset + 10);
-    const compressedSize = buffer.readUInt32LE(offset + 20);
-    const nameLength = buffer.readUInt16LE(offset + 28);
-    const extraLength = buffer.readUInt16LE(offset + 30);
-    const commentLength = buffer.readUInt16LE(offset + 32);
-    const localOffset = buffer.readUInt32LE(offset + 42);
-    const entryName = buffer.toString("utf8", offset + 46, offset + 46 + nameLength);
-    if (entryName === name) {
-      const dataStart = localOffset + 30 + buffer.readUInt16LE(localOffset + 26) + buffer.readUInt16LE(localOffset + 28);
-      const data = buffer.subarray(dataStart, dataStart + compressedSize);
-      return method === 0 ? data : inflateRawSync(data);
-    }
-    offset += 46 + nameLength + extraLength + commentLength;
-  }
-  return null;
 }
 
 test("分式、根式与向量转换为 Word 原生公式结构", () => {
@@ -183,4 +161,54 @@ test("选项过长时自动减少每行个数；双栏试卷题目进入分栏�
   const wide = zipEntry((await buildPaperDocx({ title: "卷", subtitle: "", questions, settings: twoColumns, includeAnswers: false, images: new Map() })).bytes, "word/document.xml").toString("utf8");
   assert.match(wide, /<w:cols [^>]*w:num="2"/);
   assert.match(wide, /<w:type w:val="continuous"\/>/);
+});
+
+test("英语阅读和物理实验组：保留原编号、题型和单位，单题带材料，相邻同源同组 Word 只排一次", async () => {
+  const passage = "The last shuttle left Pine Quay before the bell.";
+  const experiment = "A spring stretches 2 cm under 1 N and 4 cm under 2 N.";
+  const children = [
+    ["1","single","Which vehicle left?",passage,"1"], ["2","answer","When did it leave?",passage,"1"],
+    ["3","single","Which value was measured?",experiment,"3"], ["4","answer","(1) Calculate the stiffness. (2) Explain the units.",experiment,"3"]
+  ].map(([number,type,stem,text,firstNumber]) => ({ ...normalizeStreamedQuestion({
+    number,type,stem,sharedMaterial:{firstNumber,text},firstLinePage:1,needsHumanReview:false,
+    options:type==="single"?[{key:"A",content:"First option"},{key:"B",content:"Second option"}]:[],answer:"",analysis:""
+  },{pageCount:1,allowedTags:[]}),source:{documentId:"fixture",documentName:"original"} }));
+  assert.deepEqual(children.map(q=>[q.number,q.type]),[["1","single"],["2","answer"],["3","single"],["4","answer"]]);
+  assert.equal(splitSharedMaterial(children[3].stem).child,"(1) Calculate the stiffness. (2) Explain the units.");
+  async function xml(items) {
+    const settings = normalizePaperSettings({}, items);
+    settings.sections = [{...settings.sections[0],questionIds:items.map(q=>q.id)}];
+    return zipEntry((await buildPaperDocx({title:"Original fixtures",subtitle:"",questions:items,settings,includeAnswers:false,images:new Map()})).bytes,"word/document.xml").toString();
+  }
+  const grouped = await xml(children);
+  for (const text of [passage,experiment]) assert.equal(grouped.split(text).length-1,1);
+  assert.ok((await xml([children[1]])).includes(passage));
+  assert.ok((await xml([children[3]])).includes(experiment));
+  assert.equal((await xml([children[0],{...children[1],source:{documentId:"other"}}])).split(passage).length-1,2);
+  assert.equal((await xml([children[0],{...children[1],source:{documentId:"fixture",origin:"imported"}}])).split(passage).length-1,2);
+  const missingChild = normalizeStreamedQuestion({number:"2",stem:"",sharedMaterial:{firstNumber:"1",text:passage}},{pageCount:1,allowedTags:[]});
+  assert.equal(missingChild.stem,"");assert.equal(missingChild.needsHumanReview,true);
+  const incomplete = normalizeStreamedQuestion({number:"2",type:"answer",stem:"Which curve?",sharedMaterial:{text:"Unreadable legend"},needsHumanReview:false},{pageCount:1,allowedTags:[]});
+  assert.equal(incomplete.needsHumanReview,true);assert.ok(incomplete.stem.includes("Unreadable legend"));assert.equal(splitSharedMaterial(incomplete.stem),null);
+});
+
+test("无独立正文的完形填空必须有唯一原文空格定位，不能混入另一题的选项", async () => {
+  const passage = "Pine Quay had (1) __ boats. Each ran (2) __.";
+  const make = (number, marker, text=passage, options=[{key:"A",content:"a"},{key:"B",content:"b"}]) => ({...normalizeStreamedQuestion({
+    number,type:"single",stem:"",sharedMaterial:{firstNumber:"1",text,blankMarker:marker},options,needsHumanReview:false
+  },{pageCount:1,allowedTags:[]}),source:{documentId:"cloze"}});
+  const first = make("1","(1) __",passage,[{key:"A",content:"first-choice"},{key:"B",content:"other-choice"}]);
+  const second = make("2","(2) __",passage,[{key:"A",content:"quietly"},{key:"B",content:"slowly"}]);
+  assert.equal(second.needsHumanReview,false);
+  assert.equal(splitSharedMaterial(second.stem).child,"原卷空格：(2) __");
+  assert.equal(second.options.length,2);
+  for (const invalid of [make("2","(1) __"),make("2","(2) __",passage+" (2) __"),make("2","2"),make("2","2__","Pine Quay 12__"),make("2","(2) __","Pine Quay"),make("2","(2) __",passage,[])]) {
+    assert.equal(invalid.stem,""); assert.equal(invalid.needsHumanReview,true);
+  }
+  const invalidType=normalizeStreamedQuestion({number:"2",type:"answer",stem:"",sharedMaterial:{firstNumber:"1",text:passage,blankMarker:"(2) __"},options:second.options},{pageCount:1,allowedTags:[]});
+  assert.equal(invalidType.stem,"");assert.equal(invalidType.needsHumanReview,true);
+  const settings = normalizePaperSettings({},[second]);
+  const xml = zipEntry((await buildPaperDocx({title:"Cloze",subtitle:"",questions:[second],settings,includeAnswers:false,images:new Map()})).bytes,"word/document.xml").toString();
+  assert.match(xml,/Pine Quay/); assert.match(xml,/原卷空格.*?\(2\)/s); assert.match(xml,/quietly/); assert.doesNotMatch(xml,/first-choice/);
+  assert.equal(splitSharedMaterial(first.stem).text,splitSharedMaterial(second.stem).text);
 });

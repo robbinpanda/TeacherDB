@@ -58,7 +58,7 @@ export function normalizeIsolatedQuestion(raw: Record<string, unknown>, input: {
       missingImages: [], unlocatedImages: true, needsHumanReview: true, confidence: raw.confidence }), input.candidates, pages);
   }
   for (const message of selection.formatWarnings) issues.push({ code: "asset_format", message, raw: JSON.stringify(raw) });
-  if (typeof raw.stem !== "string" || !raw.stem.trim()) issues.push({ code: "missing_stem", message: "题干缺失，请对照原卷补录" });
+
   const texts = [raw.stem, raw.answer, raw.analysis, ...(Array.isArray(raw.options) ? raw.options.map(item => item?.content) : [])];
   if (texts.some(value => typeof value === "string" && (
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)
@@ -82,8 +82,12 @@ export function normalizeIsolatedQuestion(raw: Record<string, unknown>, input: {
     assets: selection.assets, missingImages: selection.missingImages,
     confidence: selection.confidence, needsHumanReview: selection.needsHumanReview || issues.length > 0,
   }, input);
+  if (!question.stem.trim()) {
+    issues.push({ code: "missing_stem", message: "题干或原卷空格定位缺失，请对照原卷补录" });
+    question.needsHumanReview = true; question.status = "needs_attention";
+  }
   question.missingImages = selection.missingImages;
-  question.extractionIssues = issues;
+  question.extractionIssues = [...(question.extractionIssues ?? []), ...issues];
   return question;
 }
 

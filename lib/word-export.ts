@@ -12,6 +12,7 @@ import {
   AlignmentType, BorderStyle, Document, Footer, ImageRun, ImportedXmlComponent, Packer, PageNumber, PageOrientation,
   Paragraph, SectionType, Tab, TabStopType, TextRun, type ISectionOptions, type ParagraphChild,
 } from "docx";
+import { splitSharedMaterial } from "./shared-material.ts";
 import { analysisImageParts } from "./analysis-images.ts";
 import { repairDisplayText, scanMathText, splitMathBlanks, splitOutsideBlanks, unescapeTextLiterals, wrapBareLatex } from "./math-format.ts";
 import { questionStemHasAnswerBlank, scoreForQuestion, type PaperSettings, type PaperStyleConfig } from "./paper-templates.ts";
@@ -265,6 +266,7 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
         ...(section.scoreDetail ? [new TextRun({ text: `\u2002${section.scoreDetail}`, size: halfPoints(style.bodySize) })] : []),
       ],
     }));
+    let previousGroup: { documentId: string; firstNumber: string; text: string } | null = null;
     sectionQuestions.forEach((question, sectionIndex) => {
       const questionNumber = ++globalIndex;
       const number = String(questionNumber);
@@ -272,9 +274,16 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
       const score = scoreForQuestion(section, sectionIndex);
       const start = body.length;
       const suffix: ParagraphChild[] = [];
-      if (question.type === "fill" && !questionStemHasAnswerBlank(question.stem)) suffix.push(new TextRun({ text: BLANK_TEXT, underline: {} }));
+      const material = splitSharedMaterial(question.stem);
+      const documentId = question.source?.origin === "imported" ? undefined : question.source?.documentId;
+      if (material && (!documentId || previousGroup?.documentId !== documentId || previousGroup.firstNumber !== material.firstNumber || previousGroup.text !== material.text)) {
+        body.push(...richParagraphs(material.text, report));
+      }
+      previousGroup = material && documentId ? { documentId, firstNumber: material.firstNumber, text: material.text } : null;
+      const childStem = material?.child ?? question.stem;
+      if (question.type === "fill" && !questionStemHasAnswerBlank(childStem)) suffix.push(new TextRun({ text: BLANK_TEXT, underline: {} }));
       if (score > 0 && style.scoreStyle !== "hidden") suffix.push(new TextRun({ text: `（${score} 分）` }));
-      body.push(...richParagraphs(question.stem, report, {
+      body.push(...richParagraphs(childStem, report, {
         prefix: [new TextRun({ text: questionLabel(questionNumber, style.questionNumberStyle), size: halfPoints(style.questionNumberSize) })],
         suffix, keepNext: Boolean(question.options?.length) || question.assets.some(asset => asset.role === "question"),
       }));

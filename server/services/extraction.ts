@@ -379,6 +379,8 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
     let lastActivityWrite = 0;
 
     const streamIssues: ExtractionIssue[] = [];
+    const hasMaterialIssue = (question: Question) => question.extractionIssues?.some(issue =>
+      issue.field === "sharedMaterial" || issue.field?.startsWith("sharedMaterial."));
     const saveQuestion = async (question: Question, raw: Record<string, unknown>) => {
       // A repeated prefix must never overwrite an already durable successful question.
       if (resumedNumbers.has(question.number)) return;
@@ -401,7 +403,7 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
       });
       question.confidence = 0; // Legacy DB field only; no model score is requested or used.
       question.aiReview = aiReviewEnabled ? createQuestionReview(question, raw, sourcePages.length, profile.id, sourceInventory, profile.model) : null;
-      if (!aiReviewEnabled) { question.needsHumanReview = false; question.status = "pending"; }
+      if (!aiReviewEnabled && !hasMaterialIssue(question)) { question.needsHumanReview = false; question.status = "pending"; }
       completedNumbers.add(question.number);
       const orderedCompleted = Array.from(completedNumbers).sort((left, right) => Number(left) - Number(right));
       try {
@@ -544,12 +546,12 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
     for (const question of streamedQuestions.values()) {
       if (resumedNumbers.has(question.number)) continue;
       if (!question.extractionIssues?.length) continue;
-      question.needsHumanReview = aiReviewEnabled; question.status = aiReviewEnabled ? "needs_attention" : "pending";
+      question.needsHumanReview = aiReviewEnabled || Boolean(hasMaterialIssue(question)); question.status = question.needsHumanReview ? "needs_attention" : "pending";
       question.confidence = Math.min(question.confidence, 0.65);
       sqliteTransaction(transaction => {
         if (payload.workerId) assertDocumentLease(transaction, documentId, payload.workerId, now());
         transaction.prepare("UPDATE questions SET extraction_issues_json=?, needs_human_review=?, status=?, confidence=MIN(confidence,0.65) WHERE document_id=? AND number=? AND status<>'approved'")
-          .run(JSON.stringify(question.extractionIssues), aiReviewEnabled ? 1 : 0, aiReviewEnabled ? "needs_attention" : "pending", documentId, question.number);
+          .run(JSON.stringify(question.extractionIssues), question.needsHumanReview ? 1 : 0, question.status, documentId, question.number);
       });
       rawQuestions.set(question.number, { ...rawQuestions.get(question.number), _extractionIssues: question.extractionIssues });
     }
