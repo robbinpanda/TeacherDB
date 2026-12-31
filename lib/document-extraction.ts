@@ -1,3 +1,4 @@
+import { attachSharedMaterial } from "./shared-material.ts";
 import type { BoundingBox, Question, QuestionAsset, QuestionType } from "./types";
 import { stripLeadingQuestionNumber } from "./question-text.js";
 import { extractionConfidence } from "./extraction-confidence.ts";
@@ -9,6 +10,7 @@ export const wholeDocumentSystemPrompt = [
   "除下述题干补全例外外，所有文字字段都必须逐字转录：按原文顺序一个字、一个符号地输出，不得概括、改写、缩写、润色、合并步骤或省略重复内容。answer 保留显式答案的全部小问、条件、单位、标点和结论；analysis 保留原解析的每个小问、步骤、条件、单位、标点和结论。只有从解析提取 answer 时按下述明确结论规则复制，不能因此压缩 analysis。不能可靠补全的缺口保留可读部分并标记 needsHumanReview，绝不能自行总结。",
   "以整道顶层阿拉伯数字题号为单位输出 questions。（1）（2）等小问必须合并到所属大题，不得另建题目；跨页内容要完整合并，不能因换页截断。",
   "number 单独保存原卷顶层题号；stem 必须从题号后的题干正文开始，开头不得重复输出顶层题号及其点号/顿号，例如原文“1. 已知……”应输出 number=\"1\"、stem=\"已知……\"，绝不能输出 stem=\"1. 已知……\"。只去掉顶层原题号，题内的（1）（2）等小问编号必须完整保留。",
+  "跨学科材料组：英语阅读、完形、信息匹配或理化情境有多道独立编号题共用同一材料时，不合并独立题号。每个成员保持原卷题号、自己的题型/选项/答案，并返回 sharedMaterial:{firstNumber:本组首个独立原题号字符串,text:共用说明和材料原文}，即使只抽其中一道也须带上材料。stem 只放该题正文。同一顶层题内的（1）（2）仍按原文保留在同题内，不人为拆题。普通题省略 sharedMaterial。共用图表沿用 assets/missingImages 规则，每个需要该图的成员均保留；材料不完整或归属不明确，保留可见文字、在 uncertainties 中以 field=sharedMaterial 说明并标记人工复核，不猜测。",
   ANSWER_AND_UNCERTAINTY_PROMPT,
   EVIDENCE_BASED_STEM_REPAIR_PROMPT,
   FIRST_PASS_ACCURACY_PROMPT,
@@ -137,12 +139,14 @@ function normalizeQuestionValue(
     : sourcePages[0] ?? questionAssetPage ?? 1;
   const type = (["single", "multiple", "fill", "answer"].includes(String(item.type)) ? String(item.type) : "answer") as QuestionType;
   const hasMissingImages = Array.isArray(item.missingImages) && item.missingImages.length > 0 || item.unlocatedImages === true;
-  const needsHumanReview = modelNeedsHumanReview(item.needsHumanReview) || hasMissingImages;
+  const material = attachSharedMaterial(stripLeadingQuestionNumber(String(item.stem ?? ""), number), item.sharedMaterial, number);
+  const needsHumanReview = material.incomplete || modelNeedsHumanReview(item.needsHumanReview) || hasMissingImages;
   return {
     id: crypto.randomUUID(),
     number,
     type,
-    stem: stripLeadingQuestionNumber(String(item.stem ?? ""), number),
+    stem: material.stem,
+    ...(material.incomplete ? { extractionIssues: [{ code: "shared_material_incomplete", field: "sharedMaterial", message: "共用材料不完整或组首题号无效，请对照原卷核对归属。" }] } : {}),
     options: Array.isArray(item.options) ? item.options.flatMap((value) => {
       const option = objectValue(value);
       return option ? [{ key: String(option.key ?? ""), content: String(option.content ?? "") }] : [];

@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
+import { zipEntry } from "../helpers/zip-entry.mjs";
 import { once } from "node:events";
 import { jpegPagesToPdf } from "../../lib/image-paper.ts";
 import sharp from "sharp";
@@ -174,4 +175,52 @@ test("真实导入 → 本机模拟视觉模型 → 审核入库 → 组卷 → 
       expect((await response.body()).subarray(0, magic.length).toString()).toBe(magic);
     }
   } finally { model.close(); model.closeAllConnections(); }
+});
+
+test("阅读材料题从原卷导入后可按材料搜索，单题组卷保留完整材料", async ({ page, request }) => {
+  test.setTimeout(90000);
+  const passage = "At Pine Quay the blue shuttle leaves at noon.";
+  const lines = [passage,"1. What colour is the shuttle? A. Blue B. Red","2. When does it leave?","Answers: 1. A  2. At noon."];
+  const image = await sharp(Buffer.from('<svg width="650" height="600" xmlns="http://www.w3.org/2000/svg"><rect width="650" height="600" fill="white"/>' +
+    lines.map((line,i)=>`<text x="20" y="${60+i*50}" font-size="20">${line}</text>`).join("") + "</svg>")).jpeg().toBuffer();
+  const questions = [
+    { number:"1", type:"single", stem:"What colour is the shuttle?", options:[{key:"A",content:"Blue"},{key:"B",content:"Red"}], answer:"A" },
+    { number:"2", type:"answer", stem:"When does it leave?", options:[], answer:"At noon." }
+  ].map(q => ({ ...q, sharedMaterial:{firstNumber:"1",text:passage}, analysis:"", firstLinePage:1, assets:[], tags:[],
+    expectedImageCount:0,missingImages:[],unlocatedImages:false,needsHumanReview:false }));
+  let protocolReceived=false;
+  const model=createServer(async(req,res)=>{
+    let body="";for await(const part of req) body+=part;
+    protocolReceived ||= body.includes("sharedMaterial") && body.includes("data:image/");
+    res.writeHead(200,{"content-type":"text/event-stream"});
+    for(const record of [{event:"meta",questionCount:2},...questions.map(question=>({event:"question",question})),{event:"done"}])
+      res.write("data: "+JSON.stringify({choices:[{delta:{content:JSON.stringify(record)+"\n"}}]})+"\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  model.listen(0,"127.0.0.1");await once(model,"listening");
+  try {
+    const profile=await request.post("/api/model-profiles",{data:{service:"custom",displayName:"本机材料题模拟",provider:"openai-chat-completions",model:"group-fixture",baseUrl:`http://127.0.0.1:${model.address().port}/v1`,apiKey:"fixture-only"}});
+    expect(profile.ok(),await profile.text()).toBeTruthy();
+    const {id}=await upload(page,{name:"原创英语阅读.pdf",mimeType:"application/pdf",buffer:Buffer.from(jpegPagesToPdf([{width:650,height:600,bytes:image}]))});
+    await verifyProgress(request,id,"reviewing",1);
+    expect(protocolReceived).toBeTruthy();
+    await page.goto("/review/"+id);
+    await expect(page.getByText(passage,{exact:false}).first()).toBeVisible();
+    await page.getByRole("button",{name:"确认入库",exact:true}).click();
+    await page.getByRole("button",{name:/第 2 题 ·/}).click();
+    await page.getByRole("button",{name:"确认入库",exact:true}).click();
+    await page.reload();
+    const results=await(await request.get("/api/questions?q=Pine")).json();
+    const items=results.questions.filter(q=>q.source.documentId===id);
+    expect(items).toHaveLength(2);
+    const second=items.find(q=>q.number==="2");
+    expect(second.stem).toContain(passage);expect(second.stem).toContain("When does it leave?");expect(second.answer).toBe("At noon.");
+    await page.goto("/papers/new?ids="+second.id);await page.getByRole("button",{name:"保存试卷"}).click();
+    await expect(page).toHaveURL(/\/papers\/(?!new)[^/]+$/);
+    const paper=page.url().split("/").at(-1);
+    const docx=await request.get(`/api/papers/${paper}/docx`);
+    expect(docx.ok()).toBeTruthy();
+    const xml=zipEntry(await docx.body(),"word/document.xml").toString("utf8");
+    expect(xml.split(passage)).toHaveLength(2);expect(xml).toContain("When does it leave?");expect(xml).not.toContain("What colour");
+  } finally {model.close();model.closeAllConnections();}
 });

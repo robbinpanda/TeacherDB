@@ -83,7 +83,7 @@ export function normalizeIsolatedQuestion(raw: Record<string, unknown>, input: {
     confidence: selection.confidence, needsHumanReview: selection.needsHumanReview || issues.length > 0,
   }, input);
   question.missingImages = selection.missingImages;
-  question.extractionIssues = issues;
+  question.extractionIssues = [...(question.extractionIssues ?? []), ...issues];
   return question;
 }
 

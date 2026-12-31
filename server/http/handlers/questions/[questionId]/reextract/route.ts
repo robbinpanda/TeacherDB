@@ -1,3 +1,4 @@
+import { attachSharedMaterial, splitSharedMaterial } from "../../../../../../lib/shared-material";
 import { snapshotTeachingSkill } from "../../../../../../lib/teaching-skills";
 import sharp from "sharp";
 import { getSqlite } from "../../../../../../db";
@@ -50,10 +51,10 @@ export async function POST(request: Request, context: { params: Promise<{ questi
   const payload = parsed.value;
   const sqlite = getSqlite();
   const question = sqlite.prepare(
-    `SELECT q.document_id AS documentId, q.number, q.type, d.subject, d.grade, d.source_removed_at AS sourceRemovedAt
+    `SELECT q.document_id AS documentId, q.number, q.type, q.stem, d.subject, d.grade, d.source_removed_at AS sourceRemovedAt
        FROM questions q JOIN documents d ON d.id = q.document_id
       WHERE q.id = ? AND d.owner_id = ?`,
-  ).get(questionId, ownerId) as { documentId: string; number: string; type: string; subject: string | null; grade: string | null; sourceRemovedAt: string | null } | undefined;
+  ).get(questionId, ownerId) as { documentId: string; number: string; type: string; stem: string; subject: string | null; grade: string | null; sourceRemovedAt: string | null } | undefined;
   if (!question) return Response.json({ error: "题目不存在" }, { status: 404 });
   if (question.sourceRemovedAt) {
     return Response.json({ error: "原试卷已删除，保留的题目无法重新识别或修改" }, { status: 409 });
@@ -106,6 +107,7 @@ export async function POST(request: Request, context: { params: Promise<{ questi
         "题号已单独保存为 " + question.number + "，stem 必须从题号后的正文开始，不得在开头重复输出“" + question.number + ".”、“" + question.number + "、”等顶层题号；但必须保留题内（1）（2）等小问编号。",
         "输出前逐项核对题干中的每个小问编号在答案和解析中是否完整出现，不得只返回第一小问。",
         "严格区分题干、选项、答案和解析；没有答案或解析时返回空字符串。数学表达式使用单个 $ 包裹的 LaTeX。",
+        splitSharedMaterial(question.stem) ? "本题已有共用材料，stem 只返回本小题正文。系统保留该材料，不重复转录。" : "请完整保留题目所需材料。",
         FORMULA_AND_TABLE_PROMPT,
         "所有文字必须逐字逐符号按原文顺序转录，完整保留每个小问、步骤、条件、单位、标点和结论；严禁概括、改写、缩写、润色、合并步骤或自行总结。看不清时留空并标记 needsHumanReview，不得猜测。",
         `tags 只能从下列允许标签中逐字选择 1-3 个，禁止自造标签：${JSON.stringify(allowedTags)}`,
@@ -130,7 +132,7 @@ export async function POST(request: Request, context: { params: Promise<{ questi
     return Response.json({
       recognition: {
         type,
-        stem,
+        stem: attachSharedMaterial(stem, splitSharedMaterial(question.stem), question.number).stem,
         options: ["single", "multiple"].includes(type) ? options : [],
         answer: String(parsed.answer ?? "").trim(),
         analysis: String(parsed.analysis ?? "").trim(),

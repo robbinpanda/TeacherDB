@@ -1,0 +1,32 @@
+// Store a readable, self-contained stem so old libraries, backups and single-question
+// exports still work. The group anchor is the first printed top-level number, not a
+// generated row id; grouping is always scoped to the source document.
+const header = /^【共用材料·原题([1-9]\d{0,5})起】\n/;
+const boundary = "\n【本题】\n";
+
+export function attachSharedMaterial(stem: string, raw: unknown, number: string) {
+  if (raw == null) return { stem, incomplete: false };
+  const item = typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const text = typeof item.text === "string" ? item.text.trim() : "";
+  const first = item.firstNumber;
+  // Shared prose alone is not a child question. Leave the stem empty so the normal
+  // missing-question recovery path does not mark an unreadable prompt complete.
+  if (!stem.trim()) return { stem, incomplete: true };
+  if (typeof first !== "string" || !/^[1-9]\d{0,5}$/.test(first) ||
+      Number(first) > Number(number) || !text || text.includes(boundary.trim()) ||
+      text.length + stem.length + 40 > 50_000) {
+    // Keep readable evidence (including the child prompt), but don't invent an
+    // anchor or treat this as a confirmed group.
+    return { stem: [text, stem].filter(Boolean).join("\n\n"), incomplete: true };
+  }
+  return { stem: `【共用材料·原题${first}起】\n${text}${boundary}${stem}`, incomplete: false };
+}
+
+export function splitSharedMaterial(stem: string) {
+  const match = header.exec(stem);
+  const end = match ? stem.indexOf(boundary, match[0].length) : -1;
+  if (!match || end < 0) return null;
+  const text = stem.slice(match[0].length, end);
+  const child = stem.slice(end + boundary.length);
+  return text.trim() && child.trim() ? { firstNumber: match[1], text, child } : null;
+}

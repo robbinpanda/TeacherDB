@@ -1,4 +1,5 @@
 "use client";
+import { splitSharedMaterial } from "../lib/shared-material";
 import { clientId } from "../lib/client-compat";
 import { useUndoDelete } from "./UndoDelete";
 
@@ -630,6 +631,7 @@ export function ReviewWorkspace({
     finally { setAnswerImporting(false); if (answerInputRef.current) answerInputRef.current.value = ""; }
   }
 
+  const shared = splitSharedMaterial(active.stem);
   return (
     <div className="review-layout review-workspace">
       <header className="review-topbar no-print">
@@ -762,7 +764,7 @@ export function ReviewWorkspace({
 
           <section className="review-extraction" aria-label="题目内容">
             <h3><Sparkles size={14} /> 题目内容</h3>
-          <ReviewContentField disabled={reviewBusy} label="题干" editing={editingContent === "stem"} onEdit={() => setEditingContent("stem")} onDone={() => setEditingContent(null)} preview={<MathText text={active.stem || "暂无题干，点击补充"} />}>
+          <ReviewContentField disabled={reviewBusy} label="题干" editing={editingContent === "stem"} onEdit={() => setEditingContent("stem")} onDone={() => setEditingContent(null)} preview={shared ? <><div><small>共用材料 · 原卷第 {shared.firstNumber} 题起</small><MathText text={shared.text} /></div><div><small>本题</small><MathText text={shared.child} /></div></> : <MathText text={active.stem || "暂无题干，点击补充"} />}>
             <textarea aria-label="题干 LaTeX" rows={6} value={active.stem} onChange={(event) => patchActive({ stem: event.target.value })} />
           </ReviewContentField>
           {["single", "multiple"].includes(active.type) && <ReviewContentField disabled={reviewBusy} label="选项" editing={editingContent === "options"} onEdit={() => setEditingContent("options")} onDone={() => setEditingContent(null)} preview={<div className="review-option-preview">{(active.options ?? []).map(option => <div key={option.key}><b>{option.key}.</b><MathText text={option.content || "待补充"} /></div>)}</div>}>
