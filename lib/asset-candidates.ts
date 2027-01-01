@@ -19,16 +19,20 @@ export async function detectAssetCandidates(bytes: Buffer, options?: { subject?:
   const { data: rawData, info } = await sharp(bytes, { limitInputPixels: 12_000_000 }).flatten({ background: "white" }).greyscale().raw().toBuffer({ resolveWithObject: true });
   const { width, height } = info;
   const { data, normalized } = normalizePageInkLuminance(rawData, width, height);
-  const components = findInkComponents(data, width, height);
+  const rawComponents = findInkComponents(data, width, height);
   const scale = width / 982;
-  const cores = components.filter((c) => {
-    if (c.width < 60 * scale || c.height < 45 * scale || c.area < 160 * scale * scale) return false;
-    // On photographed pages, skip full-page or margin-border shadow artifacts.
-    if (normalized && (c.width > width * 0.95 || c.height > height * 0.95
-      || (c.width > width * 0.9 && c.height > height * 0.5)
-      || (c.height > height * 0.9 && c.width > width * 0.5))) return false;
-    return true;
-  });
+  // On photographed pages, drop full-page/margin shadow artifacts and thin full-column divider rules
+  // before core selection and nearby-label merging so they never swallow adjacent figures.
+  const components = normalized
+    ? rawComponents.filter((c) => !(
+      c.width > width * 0.92 || c.height > height * 0.92
+      || (c.width > width * 0.85 && c.height > height * 0.5)
+      || (c.height > height * 0.85 && c.width > width * 0.5)
+      || (c.height > height * 0.45 && (c.width < 40 * scale || (c.width < width * 0.15 && c.area / (c.width * c.height) < 0.08)))
+      || (c.width > width * 0.65 && (c.height < 30 * scale || (c.height < height * 0.15 && c.area / (c.width * c.height) < 0.08)))
+    ))
+    : rawComponents;
+  const cores = components.filter((c) => c.width >= 60 * scale && c.height >= 45 * scale && c.area >= 160 * scale * scale);
   // Stem-and-leaf plots have one thin divider and disconnected digits, not an outer frame.
   for (const divider of components.filter((c) => c.width <= 5 * scale && c.height >= 60 * scale)) {
     const digits = components.filter((c) => c !== divider && c.width <= 35 * scale && c.height <= 30 * scale
