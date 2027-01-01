@@ -29,6 +29,33 @@ function sectionSequence(questions: Question[], declared: number) {
   return shared && seen.size >= 2 && local >= 2;
 }
 
+// Workbook / compendium chapters use hierarchical dotted numbers (e.g. 2.1.1, 2.2.1).
+// Accept an understated preliminary meta count when the full streamed sequence is
+// strictly increasing across every printed dotted number and reaches the final page.
+function dottedBookSequence(questions: Question[]) {
+  if (questions.length < 2) return false;
+  const seen = new Set<string>();
+  let prevPrefix = "";
+  let prevItem = 0;
+  for (const q of questions) {
+    const label = q.sourceLabel?.trim() ?? "";
+    const match = /(?:^|\s)(\d+\.\d+)\.([1-9]\d*)\s*$/.exec(label);
+    if (!match) return false;
+    const prefix = match[1];
+    const item = Number(match[2]);
+    const full = `${prefix}.${item}`;
+    if (seen.has(full)) return false;
+    if (prevPrefix) {
+      if (prefix === prevPrefix && item !== prevItem + 1) return false;
+      if (prefix !== prevPrefix && item !== 1) return false;
+    }
+    seen.add(full);
+    prevPrefix = prefix;
+    prevItem = item;
+  }
+  return true;
+}
+
 /** A model's preliminary count can omit individual blanks. Keep a complete
  * source-labelled sequence available for human review. Never override an
  * independent page inventory, a missing item, an interrupted stream or a retry. */
@@ -42,6 +69,7 @@ export function materialCountForReview(input: {
   const sectioned = sectionSequence(questions, declared);
   // A smaller stream can be a real truncation. Require independent PDF
   // evidence for every printed label and start page in repeated sections.
+  const dottedBook = questions.length > declared && dottedBookSequence(questions);
   if (questions.length < declared && (!sectioned || input.sectionInventory?.length !== questions.length ||
       !input.sectionInventory.every((row, i) => row.printed === printedQuestionNumber(questions[i].sourceLabel) &&
         row.page === questions[i].page))) return null;
@@ -58,7 +86,7 @@ export function materialCountForReview(input: {
       question.extractionIssues?.some(issue => ["duplicate_question", "after_done", "unreadable_question"].includes(issue.code))) return null;
     labels.add(label);
     priorPage = question.page;
-    if (sectioned) continue;
+    if (sectioned || dottedBook) continue;
     const printed = printedQuestionNumber(label);
     if (printed) {
       if (printed !== question.number) return null;
@@ -74,5 +102,5 @@ export function materialCountForReview(input: {
         group.text === priorBlank.text && group.blankMarker !== priorBlank.blankMarker) numberedGroup = true;
     priorBlank = group;
   }
-  return (sectioned || (numberedGroup && printedTail)) && priorPage === input.pageCount ? questions.length : null;
+  return (sectioned || dottedBook || (numberedGroup && printedTail)) && priorPage === input.pageCount ? questions.length : null;
 }

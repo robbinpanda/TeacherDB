@@ -5,6 +5,7 @@ import { normalizeStreamedQuestion } from "../lib/document-extraction.ts";
 import { stripLeadingQuestionNumber } from "../lib/question-text.js";
 import { validateQuestionPayload } from "../lib/question-payload.ts";
 import { readQuestionPackage } from "../lib/question-package-format.ts";
+import { materialCountForReview } from "../lib/material-count.ts";
 
 test("stripLeadingQuestionNumber strips dotted book number and star difficulty markers when matching sourceLabel", () => {
   assert.equal(
@@ -134,4 +135,23 @@ test("validateQuestionPayload and shared package format validate difficulty 1..5
   const parsed = readQuestionPackage(gzipSync(Buffer.from(JSON.stringify(pkg))));
   assert.equal(parsed.questions[0].difficulty, 2);
   assert.equal(parsed.questions[0].sourceLabel, "§2.1 整式的运算 2.1.1");
+});
+
+test("materialCountForReview accepts complete monotonic dotted-book sequences when preliminary meta undercounted", () => {
+  const mk = (number, sourceLabel, page) => normalizeStreamedQuestion({
+    number: String(number), sourceLabel, difficulty: 2, type: "answer",
+    stem: `题目 ${sourceLabel}`, answer: "1", analysis: "解析",
+    firstLinePage: page, sourcePages: [page], answerPages: [page],
+    assets: [], tags: [], needsHumanReview: false,
+  }, { pageCount: 2, allowedTags: [] });
+  const questions = [
+    mk(1, "§2.1 2.1.21", 1),
+    mk(2, "§2.1 2.1.22", 1),
+    mk(3, "§2.2 2.2.1", 2),
+    mk(4, "§2.2 2.2.2", 2),
+  ];
+  assert.equal(materialCountForReview({ questions, declared: 3, done: true, interrupted: false, pageCount: 2 }), 4);
+  // Reject non-sequential gaps or duplicate dotted numbers
+  const withGap = [questions[0], mk(2, "§2.1 2.1.24", 1), questions[2], questions[3]];
+  assert.equal(materialCountForReview({ questions: withGap, declared: 3, done: true, interrupted: false, pageCount: 2 }), null);
 });
