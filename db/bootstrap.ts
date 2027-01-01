@@ -527,7 +527,7 @@ function installBaseline(sqlite: ReturnType<typeof getSqlite>) {
   );
 }
 
-export const DATABASE_VERSION = 12;
+export const DATABASE_VERSION = 13;
 
 function addTextbookPreferences(sqlite: ReturnType<typeof getSqlite>) {
   if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('app_settings') WHERE name='preferred_textbooks_json'").get()) {
@@ -636,6 +636,9 @@ function initialize() {
       sqlite.exec("ALTER TABLE questions ADD COLUMN source_label TEXT");
       sqlite.exec(partSchema);
       addTextbookPreferences(sqlite);
+    } },
+    { version: 13, name: "question-difficulty", checksum: "question-difficulty-v1", up(sqlite) {
+      sqlite.exec("ALTER TABLE questions ADD COLUMN difficulty INTEGER CHECK(difficulty IS NULL OR (difficulty >= 1 AND difficulty <= 5))");
     } },
   ]);
   // Pre-release v12 databases already have the parts ledger entry. Keep the

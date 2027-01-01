@@ -175,6 +175,7 @@ export async function POST(request: Request) {
           question.variationReview ? JSON.stringify(question.variationReview) : null, timestamp, timestamp,
         );
         if (question.sourceLabel) sqlite.prepare("UPDATE questions SET source_label=? WHERE id=?").run(question.sourceLabel, id);
+        if (question.difficulty != null) sqlite.prepare("UPDATE questions SET difficulty=? WHERE id=?").run(question.difficulty, id);
         replaceParts(sqlite, id, question.stem, question.parts);
         for (const tag of question.tags) {
           sqlite.prepare("INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, ?)").run(crypto.randomUUID(), tag, timestamp);

@@ -50,6 +50,7 @@ export type Question = {
   updatedAt?: string;
   parts?: QuestionPart[];
   sourceLabel?: string;
+  difficulty?: number | null;
   aiReview?: QuestionAiReview | null;
   extractionIssues?: ExtractionIssue[];
   extractionIssuesResolved?: boolean;

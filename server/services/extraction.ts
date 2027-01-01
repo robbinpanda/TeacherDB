@@ -142,7 +142,7 @@ function persistStreamedQuestion(input: {
           JSON.stringify(asset.bbox), position, timestamp,
         );
       }
-      transaction.prepare("UPDATE questions SET source_label=? WHERE id=?").run(question.sourceLabel ?? null, questionId);
+      transaction.prepare("UPDATE questions SET source_label=?, difficulty=? WHERE id=?").run(question.sourceLabel ?? null, question.difficulty ?? null, questionId);
       replaceParts(transaction, questionId, question.stem, question.parts);
       transaction.prepare("DELETE FROM question_tags WHERE question_id = ?").run(questionId);
       for (const name of question.tags) {

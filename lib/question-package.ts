@@ -107,6 +107,7 @@ export async function createQuestionPackage(ownerId: string, questions: Question
       tags: question.tags,
       parts: question.parts,
       sourceLabel: question.sourceLabel,
+      ...(question.difficulty != null ? { difficulty: question.difficulty } : {}),
       source: {
         documentKey,
         documentName: question.source.documentName,

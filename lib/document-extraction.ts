@@ -42,7 +42,7 @@ export const wholeDocumentSystemPrompt = [
   "不要输出 Markdown、说明、代码围栏或外层数组。每个事件必须是一个独立、完整的 JSON 对象，按以下顺序立即输出：",
   "1. 通读并确认题目总数后，先输出一个 meta JSON 对象，然后在同一次回复中继续输出所有 question 事件和 done。严禁只输出 meta 就结束回复。event 固定为 \"meta\"；questionCount 是经过上述核对的实际题数，必须输出正整数；documentMeta 是对象，字段包括 subject、grade、year、examType、region、school，依据本次原卷填写，无法确认的字段省略。没有预设题数、年份、年级或地区。",
   "2. 然后严格按题号逐题输出 question 事件；每完成一题就立刻输出，不要等全部题目完成：",
-  "每条题目事件的外层必须有 event=\"question\" 和 question 对象。question 对象必填字段：number、sourceLabel、sharedMaterial、type、stem、options、answer、analysis、answerSource、uncertainties、repairs、firstLinePage、sourcePages、answerPages、assets、uniqueImageCount、selectedImageCount、missingImages、unlocatedImages、tags、needsHumanReview。有可独立作答小问的还须输出 parts，材料组成员的 sharedMaterial 须为对象。按本题实际内容填写，其余数组可在对应内容不存在时为 []。assets 元素为 {id,role,kind,label,throughNumber}，仅一段连续题共用的题图填末题卷内序号字符串，其余 throughNumber 填 null；options 元素为 {key,content}。不要输出 confidence 或自评分数；先完成本题内部验收再输出，后续审核仅作补充。",
+  "每条题目事件的外层必须有 event=\"question\" 和 question 对象。question 对象必填字段：number、sourceLabel、difficulty、sharedMaterial、type、stem、options、answer、analysis、answerSource、uncertainties、repairs、firstLinePage、sourcePages、answerPages、assets、uniqueImageCount、selectedImageCount、missingImages、unlocatedImages、tags、needsHumanReview。difficulty 为原页显式印出的星级或难度等级整数（1–5，例如 1 颗星=* 填 1、4 颗星=**** 填 4），原页未印出难度时填 null，不得猜测；stem 开头不要保留这些难度星号。有可独立作答小问的还须输出 parts，材料组成员的 sharedMaterial 须为对象。按本题实际内容填写，其余数组可在对应内容不存在时为 []。assets 元素为 {id,role,kind,label,throughNumber}，仅一段连续题共用的题图填末题卷内序号字符串，其余 throughNumber 填 null；options 元素为 {key,content}。不要输出 confidence 或自评分数；先完成本题内部验收再输出，后续审核仅作补充。",
   "3. 所有题目输出后，最后且只输出一次：{\"event\":\"done\"}。之后立即停止输出。",
   "断点续传时，若所有题目都已成功保存且没有缺题，仍必须在本次回复输出 meta 和 done 两个事件；不要编造更大题号，不要把已保存题目再编号。填空横线统一写为 __，保持 blankMarker 和正文一致，禁止无限重复下划线。",
   JSON_LATEX_PROMPT,
@@ -116,6 +116,18 @@ function missingNumbers(numbers: string[]) {
   return Array.from({ length: maximum }, (_, index) => index + 1).filter((number) => !present.has(number));
 }
 
+function normalizeDifficulty(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 5) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^[1-5]$/.test(trimmed)) return Number(trimmed);
+    const stars = trimmed.match(/[*★☆]/g);
+    if (stars && stars.length >= 1 && stars.length <= 5 && /^[*★☆\s]+$/.test(trimmed)) return stars.length;
+  }
+  return null;
+}
+
 function normalizeQuestionValue(
   value: unknown,
   input: { pageCount: number; allowedTags: string[]; previous?: Question; subject?: string },
@@ -149,9 +161,15 @@ function normalizeQuestionValue(
     : sourcePages[0] ?? questionAssetPage ?? 1;
   const type = (["single", "multiple", "fill", "answer"].includes(String(item.type)) ? String(item.type) : "answer") as QuestionType;
   const hasMissingImages = Array.isArray(item.missingImages) && item.missingImages.length > 0 || item.unlocatedImages === true;
+  const difficulty = normalizeDifficulty(item.difficulty);
   let supplementConflict = false;
   const context = resolveMaterial(item.sharedMaterial, number, input.previous, item.sourceLabel, () => { supplementConflict = true; });
-  const material = attachSharedMaterial(stripLeadingQuestionNumber(String(item.stem ?? ""), printedQuestionNumber(item.sourceLabel) ?? number),
+  const material = attachSharedMaterial(stripLeadingQuestionNumber(
+    String(item.stem ?? ""),
+    printedQuestionNumber(item.sourceLabel) ?? number,
+    typeof item.sourceLabel === "string" ? item.sourceLabel : undefined,
+    difficulty,
+  ),
     context, number, { type: item.type, options: item.options, sourceLabel: item.sourceLabel });
   const options = Array.isArray(item.options) ? item.options.flatMap((value) => {
     const option = objectValue(value);
@@ -173,6 +191,7 @@ function normalizeQuestionValue(
     stem: material.stem,
     ...(issues.length ? { extractionIssues: issues } : {}),
     ...(typeof item.sourceLabel === "string" && item.sourceLabel.trim() ? { sourceLabel: item.sourceLabel.trim().slice(0, 100) } : {}),
+    ...(difficulty !== null ? { difficulty } : {}),
     ...(annotations.parts.length ? { parts: annotations.parts } : {}),
     options,
     answer: String(item.answer ?? ""),

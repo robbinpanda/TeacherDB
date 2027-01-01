@@ -280,6 +280,7 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
         transaction.prepare("DELETE FROM question_assets WHERE question_id = ?").run(questionId);
       }
       if (payload.sourceLabel !== undefined) transaction.prepare("UPDATE questions SET source_label=? WHERE id=?").run(payload.sourceLabel, questionId);
+      if (payload.difficulty !== undefined) transaction.prepare("UPDATE questions SET difficulty=? WHERE id=?").run(payload.difficulty, questionId);
       replaceParts(transaction, questionId, payload.stem, payload.parts);
       transaction.prepare("DELETE FROM question_tags WHERE question_id = ?").run(questionId);
       for (const name of tagNames) {

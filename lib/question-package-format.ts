@@ -22,6 +22,7 @@ export type SharedQuestionAsset = {
 export type SharedQuestion = {
   parts?: QuestionPart[];
   sourceLabel?: string;
+  difficulty?: number | null;
   externalId: string;
   parentExternalId: string | null;
   variationKind: string | null;
@@ -169,6 +170,13 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
     };
   }
   if (item.sourceLabel != null && typeof item.sourceLabel !== "string") throw new Error("原题标识无效");
+  let difficulty: number | null | undefined;
+  if (item.difficulty !== undefined) {
+    if (item.difficulty === null) difficulty = null;
+    else if (typeof item.difficulty === "number" && Number.isInteger(item.difficulty) && item.difficulty >= 1 && item.difficulty <= 5) {
+      difficulty = item.difficulty;
+    } else throw new Error("难度等级无效");
+  }
   const stem = text(item.stem, "题干", 50000, true);
   if (item.parts !== undefined && !validParts(stem, item.parts)) throw new Error("共享包小问与题干不一致");
   const sourceSubject = text(source.subject, "学科", 32, true);
@@ -183,6 +191,7 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
     stem,
     ...(item.parts ? { parts: item.parts.map(({ key, type, tags }) => ({ key, type, tags })) } : {}),
     ...(item.sourceLabel != null ? { sourceLabel: text(item.sourceLabel, "原题标识", 100) } : {}),
+    ...(difficulty !== undefined ? { difficulty } : {}),
     options,
     answer: text(item.answer, "答案", 50000),
     analysis: text(item.analysis, "解析", 100000),

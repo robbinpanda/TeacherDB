@@ -1,5 +1,6 @@
 import sharp from "sharp";
 import { findInkComponents } from "./ink-components.ts";
+import { normalizePageInkLuminance } from "./page-background.ts";
 import type { PdfFigurePage } from "./pdf-figure-boxes.ts";
 import { assetBadges } from "./asset-badges.ts";
 import { chemistryFigures } from "./chemistry-figures.ts";
@@ -15,11 +16,19 @@ export type AssetCandidate = PixelBox & {
 
 /** Connected ink gives real pixel boundaries; the model only chooses semantic ownership. */
 export async function detectAssetCandidates(bytes: Buffer, options?: { subject?: string; pdf?: PdfFigurePage }): Promise<{ width: number; height: number; candidates: AssetCandidate[] }> {
-  const { data, info } = await sharp(bytes, { limitInputPixels: 12_000_000 }).flatten({ background: "white" }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const { data: rawData, info } = await sharp(bytes, { limitInputPixels: 12_000_000 }).flatten({ background: "white" }).greyscale().raw().toBuffer({ resolveWithObject: true });
   const { width, height } = info;
+  const { data, normalized } = normalizePageInkLuminance(rawData, width, height);
   const components = findInkComponents(data, width, height);
   const scale = width / 982;
-  const cores = components.filter((c) => c.width >= 60 * scale && c.height >= 45 * scale && c.area >= 160 * scale * scale);
+  const cores = components.filter((c) => {
+    if (c.width < 60 * scale || c.height < 45 * scale || c.area < 160 * scale * scale) return false;
+    // On photographed pages, skip full-page or margin-border shadow artifacts.
+    if (normalized && (c.width > width * 0.95 || c.height > height * 0.95
+      || (c.width > width * 0.9 && c.height > height * 0.5)
+      || (c.height > height * 0.9 && c.width > width * 0.5))) return false;
+    return true;
+  });
   // Stem-and-leaf plots have one thin divider and disconnected digits, not an outer frame.
   for (const divider of components.filter((c) => c.width <= 5 * scale && c.height >= 60 * scale)) {
     const digits = components.filter((c) => c !== divider && c.width <= 35 * scale && c.height <= 30 * scale
@@ -76,8 +85,9 @@ export async function detectAssetCandidates(bytes: Buffer, options?: { subject?:
 }
 
 export async function annotateAssetCandidates(bytes: Buffer, candidates: Array<AssetCandidate & { displayLabel?: string }>) {
-  const { data, info: { width, height } } = await sharp(bytes, { limitInputPixels: 12_000_000 })
+  const { data: rawData, info: { width, height } } = await sharp(bytes, { limitInputPixels: 12_000_000 })
     .flatten({ background: "white" }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const { data } = normalizePageInkLuminance(rawData, width, height);
   const badges = assetBadges(data, width, height, candidates);
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${candidates.map((c, i) => {
     const color = c.displayLabel ? "#007c69" : "#d000a0";

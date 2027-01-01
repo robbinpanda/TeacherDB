@@ -71,7 +71,7 @@ test("预发布 v12 与现有教学画像、试卷和题库兼容", async t => {
   db = new Database(path.join(directory, "teacher-question-bank.sqlite3"), { fileMustExist: true });
   const ledger = () => db.prepare("SELECT * FROM schema_migrations ORDER BY version").all();
   const before = ledger();
-  assert.equal(before.at(-1).version, 12);
+  assert.equal(before.at(-1).version, 13);
   db.exec("ALTER TABLE app_settings DROP COLUMN preferred_textbooks_json");
   db.prepare("INSERT INTO app_settings(owner_id,preferred_textbook,preferred_region,preferred_grades_json,updated_at) VALUES (?,?,?,?,?)")
     .run("teacher", "人教A版", "浙江", JSON.stringify(["初二", "八年级"]), "now");

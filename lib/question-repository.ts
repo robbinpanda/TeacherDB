@@ -27,6 +27,7 @@ import type {
 type QuestionRow = {
   updatedAt: string;
   sourceLabel: string | null;
+  difficulty: number | null;
   id: string;
   documentId: string;
   number: string;
@@ -152,6 +153,7 @@ async function hydrateQuestions(rows: QuestionRow[], ownerId?: string): Promise<
       number: row.number,
       parts: parts.get(row.id) ?? [],
       sourceLabel: row.sourceLabel ?? undefined,
+      difficulty: row.difficulty ?? null,
       type: (["single", "multiple", "fill", "answer"].includes(row.type) ? row.type : "answer") as QuestionType,
       stem: row.stem,
       options: parseJson<Question["options"]>(row.optionsJson, []),
@@ -200,7 +202,7 @@ async function hydrateQuestions(rows: QuestionRow[], ownerId?: string): Promise<
 }
 
 const questionSelect = `
-  SELECT q.id, q.updated_at AS updatedAt, q.document_id AS documentId, q.number, q.type, q.stem, q.source_label AS sourceLabel,
+  SELECT q.id, q.updated_at AS updatedAt, q.document_id AS documentId, q.number, q.type, q.stem, q.source_label AS sourceLabel, q.difficulty,
          q.options_json AS optionsJson, q.answer, q.analysis, q.page_number AS pageNumber,
          q.bbox_json AS bboxJson, q.status, q.needs_human_review AS needsHumanReview, q.confidence,
          q.missing_images_json AS missingImagesJson,

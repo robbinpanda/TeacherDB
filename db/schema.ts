@@ -89,6 +89,7 @@ export const questions = sqliteTable("questions", {
   type: text("type").notNull(),
   stem: text("stem").notNull(),
   sourceLabel: text("source_label"),
+  difficulty: integer("difficulty"),
   optionsJson: text("options_json"),
   answer: text("answer").notNull().default(""),
   analysis: text("analysis").notNull().default(""),
