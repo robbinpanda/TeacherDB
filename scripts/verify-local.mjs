@@ -29,7 +29,7 @@ async function until(fn, timeout = 240000) {
 try {
   await until(async () => { assert.equal(child.exitCode, null, logs); return logs.includes("[local] ready"); });
   const ready = await (await fetch("http://127.0.0.1:3193/api/ready?dependencies=1")).json();
-  assert.equal(ready.workerReady, true); assert.ok(Number.isInteger(ready.schemaVersion) && ready.schemaVersion >= 11);
+  assert.equal(ready.workerReady, true); assert.ok(Number.isInteger(ready.schemaVersion) && ready.schemaVersion >= 12);
   if (withPython) assert.equal((await fetch("http://127.0.0.1:3393/ready")).status, 200);
   assert.equal((await fetch("http://127.0.0.1:3193/")).status, 200);
   const state = JSON.parse(readFileSync(statePath, "utf8"));

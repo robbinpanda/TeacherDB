@@ -1,5 +1,6 @@
 import "server-only";
 import { remapAnalysisImages } from "./analysis-images";
+import { hasMaterialSource } from "./material-groups";
 
 import { gzipSync } from "node:zlib";
 import { getSqlite } from "../db";
@@ -8,9 +9,11 @@ import {
   MAX_PACKAGE_ASSETS,
   MAX_PACKAGE_BYTES,
   sha256,
+  validSourceNumber,
   type QuestionPackage,
   type SharedQuestion,
   type SharedQuestionAsset,
+  type SourceGroup,
 } from "./question-package-format";
 import type { QuestionWithSource } from "./types";
 
@@ -54,7 +57,23 @@ export async function createQuestionPackage(ownerId: string, questions: Question
   let assetBytes = 0;
   let assetCount = 0;
   const shared: SharedQuestion[] = [];
+  // Use fresh aliases for local rows. An external reference without a local
+  // parent is already portable and must survive sharing a variation again.
+  const aliases = new Map<string, string>();
+  function alias(key: string) {
+    if (!aliases.has(key)) aliases.set(key, crypto.randomUUID());
+    return aliases.get(key)!;
+  }
+  const sources = new Map<string, SourceGroup & { grouped: boolean }>();
   for (const question of questions) {
+    const externalId = alias("question:" + question.id);
+    const parentExternalId = question.parentQuestionId ? alias("question:" + question.parentQuestionId)
+      : question.parentExternalId ?? null;
+    const documentKey = question.source.documentId ? alias("document:" + question.source.documentId) : crypto.randomUUID();
+    const source: SourceGroup & { grouped: boolean } = sources.get(documentKey) ?? { documentKey, grouped: true, members: [] };
+    source.grouped &&= hasMaterialSource(question.source) && validSourceNumber(question.number, question.stem);
+    source.members.push({ externalId, number: question.number });
+    sources.set(documentKey, source);
     const assets: SharedQuestionAsset[] = [];
     for (const asset of question.assets) {
       if (!asset.cropKey) continue;
@@ -74,8 +93,8 @@ export async function createQuestionPackage(ownerId: string, questions: Question
       });
     }
     shared.push({
-      externalId: question.id,
-      parentExternalId: question.parentQuestionId ?? question.parentExternalId ?? null,
+      externalId,
+      parentExternalId,
       variationKind: question.variationKind ?? null,
       variationReview: question.variationReview ?? null,
       folderPath: folderPath(ownerId, question.folderId),
@@ -86,8 +105,10 @@ export async function createQuestionPackage(ownerId: string, questions: Question
       answer: question.answer,
       analysis: remapAnalysisImages(question.analysis, question.assets, question.assets.filter(asset => asset.cropKey)),
       tags: question.tags,
+      parts: question.parts,
+      sourceLabel: question.sourceLabel,
       source: {
-        documentKey: question.source.documentId,
+        documentKey,
         documentName: question.source.documentName,
         subject: question.source.subject,
         grade: question.source.grade,
@@ -108,6 +129,7 @@ export async function createQuestionPackage(ownerId: string, questions: Question
     exportedAt: new Date().toISOString(),
     questionCount: shared.length,
     questions: shared,
+    sourceGroups: [...sources.values()].filter(source => source.grouped).map(({ documentKey, members }) => ({ documentKey, members })),
   };
   const encoded = gzipSync(Buffer.from(JSON.stringify(value)), { level: 9 });
   if (encoded.byteLength > MAX_PACKAGE_BYTES) throw new Error("共享包压缩后超过 50 MB，请减少题目后分批导出");

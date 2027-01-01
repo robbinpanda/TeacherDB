@@ -92,7 +92,8 @@ test("导入落盘前会实际解码图片并拒绝只有文件头的截断内�
 });
 
 test("共享包不会静默截断超量选项和目录层级", () => {
-  const options = Array.from({ length: 9 }, (_, index) => ({ key: String(index + 1), content: "选项" }));
+  const options = Array.from({ length: 21 }, (_, index) => ({ key: String(index + 1), content: "选项" }));
+  assert.deepEqual(readQuestionPackage(packageBytes({ question: { options: options.slice(0, 20) } })).questions[0].options, options.slice(0, 20));
   assert.throws(() => readQuestionPackage(packageBytes({ question: { options } })), /选项过多/);
   assert.throws(() => readQuestionPackage(packageBytes({ question: { folderPath: Array(9).fill("目录") } })), /超过 8 层/);
 });

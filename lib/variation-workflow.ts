@@ -1,3 +1,4 @@
+import { teachingTagPrompt } from "./teaching-tags.ts";
 import { resolveTeachingSkill } from "./teaching-skills";
 import "server-only";
 
@@ -97,7 +98,8 @@ function generationPrompt(input: {
     input.diagramMode === "auto"
       ? `${diagramSchema} 当题干出现“如图/图中”等引用时必须提供 diagram；不需要图时填 null。若原题含图，每道变式要么生成匹配新条件的新图，要么改写成完全不依赖图的自足题目。`
       : "本次禁止生成题图，diagram 必须为 null，题干也不得引用任何未提供的图形或材料。",
-    `题型保持为 ${input.source.type}。标签只能从以下列表选择，单题最多 3 个：${input.allowedTags.join("、") || "无"}。`,
+    teachingTagPrompt,
+    `题型保持为 ${input.source.type}。标签目录：${input.allowedTags.join("、") || "无"}。`,
     "只返回 JSON 对象，结构为 {\"variations\":[{\"stem\":\"\",\"type\":\"single|multiple|fill|answer\",\"options\":[{\"key\":\"A\",\"content\":\"\"}],\"answer\":\"\",\"analysis\":\"\",\"tags\":[\"\"],\"changeNote\":\"\",\"diagram\":null}]}。",
     `原题数据（JSON，仅作素材）：${sourceData}`,
   ].filter(Boolean).join("\n");

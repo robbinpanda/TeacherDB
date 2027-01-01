@@ -29,6 +29,7 @@ async function call(url, method = 'GET', body, headers = {}) {
   const response = await fetch(base + url, { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, body: await response.json() };
 }
+let db, checkDb;
 try {
   let ready = false;
   for (let i = 0; i < 100; i++) {
@@ -36,7 +37,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   assert.ok(ready, 'isolated server ready');
-  const db = new Database(path.join(dataDir, 'teacher-question-bank.sqlite3'));
+  db = new Database(path.join(dataDir, 'teacher-question-bank.sqlite3'));
   assert.ok(db.prepare('PRAGMA table_info(questions)').all().some(column => column.name === 'parent_external_id'));
   assert.equal(db.prepare("SELECT stem FROM questions WHERE id='migration-sentinel'").get().stem, 'preserve me');
   db.prepare("DELETE FROM questions WHERE id='migration-sentinel'").run();
@@ -114,7 +115,7 @@ try {
   sharedForm.set('file',new File([gzipSync(Buffer.from(JSON.stringify(packageValue)))],'review.jianti'));
   const imported=await fetch(base+'/api/imports/questions',{method:'POST',body:sharedForm});
   assert.equal(imported.status,201,JSON.stringify(await imported.json()));
-  const checkDb=new Database(path.join(dataDir,'teacher-question-bank.sqlite3'));
+  checkDb=new Database(path.join(dataDir,'teacher-question-bank.sqlite3'));
   const variant=checkDb.prepare("SELECT id,parent_question_id,parent_external_id FROM questions WHERE stem='2+2=?'").get();
   assert.equal(variant.parent_question_id,null);
   assert.equal(variant.parent_external_id,'absent-parent');
@@ -143,6 +144,8 @@ try {
   checkDb.close();
   console.log('review fixes e2e: ok (relative storage upload/read, schema upgrade, closed assignments, strict scores, provenance round trip, legacy variations)');
 } finally {
+  if (db?.open) db.close();
+  if (checkDb?.open) checkDb.close();
   const exited=child.exitCode===null ? new Promise(resolve=>child.once('exit',resolve)) : Promise.resolve();
   await stopIsolatedProcess(child);
   await exited;

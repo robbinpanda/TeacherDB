@@ -1,3 +1,4 @@
+import { validParts } from "./question-parts.ts";
 import type { BoundingBox, Question } from "./types";
 
 const questionTypes = new Set(["single", "multiple", "fill", "answer"]);
@@ -25,6 +26,8 @@ export function validateQuestionPayload(value: Record<string, unknown>): string 
   if (!isBoundedString(value.number, 20, false)) return "题号格式无效";
   if (typeof value.type !== "string" || !questionTypes.has(value.type)) return "题型无效";
   if (!isBoundedString(value.stem, 50_000, false)) return "题干为空或过长";
+  if (value.sourceLabel !== undefined && !isBoundedString(value.sourceLabel, 100)) return "原题标识格式无效";
+  if (value.parts !== undefined && !validParts(value.stem as string, value.parts)) return "小问编号、题型或标签无效，请按题干顺序重新核对";
   if (!isBoundedString(value.answer, 50_000) || !isBoundedString(value.analysis, 100_000)) return "答案或解析格式无效";
   if (!isPage(value.page) || !isBoundingBox(value.bbox)) return "题目页码或范围无效";
   if (typeof value.status !== "string" || !questionStatuses.has(value.status)) return "审核状态无效";

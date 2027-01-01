@@ -1,3 +1,4 @@
+import { isEducationStage, type EducationStage } from "../../lib/education-taxonomy";
 import { requestEducationScope } from "../../lib/education-scope";
 import { z } from "zod";
 import * as questions from "../../lib/question-repository";
@@ -14,7 +15,7 @@ const querySchema = z.object({
   token: z.string().max(2000).optional(),
   ids: z.array(z.string().min(1).max(100)).max(2000).optional(),
   subject: z.string().max(60).optional(),
-  stage: z.enum(["primary", "middle", "high"]).optional(),
+  stage: z.custom<EducationStage>(isEducationStage).optional(),
   group: z.enum(["all", "preprocessing", "pending_review", "reviewed"]).optional(),
 }).strict();
 

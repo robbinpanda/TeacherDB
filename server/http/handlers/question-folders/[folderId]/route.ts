@@ -1,4 +1,4 @@
-import { requestEducationScope } from "../../../../../lib/education-scope";
+import { documentSubjectSql, requestEducationScope } from "../../../../../lib/education-scope";
 import { getSqlite, sqliteTransaction } from "../../../../../db";
 import { ensureDatabase } from "../../../../../db/bootstrap";
 import { assertQuestionFolderMoveDepth, MAX_QUESTION_FOLDER_DEPTH } from "../../../../../lib/question-folder-rules";
@@ -18,7 +18,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ folde
     const ownerId = requestOwner(request);
     const scope = requestEducationScope(request);
     const sqlite = getSqlite();
-    const folder = sqlite.prepare("SELECT id, parent_id AS parentId, name FROM question_folders WHERE id = ? AND owner_id = ? AND subject = ? AND stage = ?")
+    const folder = sqlite.prepare(`SELECT id, parent_id AS parentId, name FROM question_folders f WHERE id = ? AND owner_id = ? AND (${documentSubjectSql("f")}) = ? AND stage = ?`)
       .get(folderId, ownerId, scope.subject, scope.stage) as { id: string; parentId: string | null; name: string } | undefined;
     if (!folder) return Response.json({ error: "文件夹不存在" }, { status: 404 });
     const payload = await request.json().catch(() => ({})) as { name?: unknown; parentId?: unknown };
@@ -29,7 +29,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ folde
     let depth = 0;
     while (current) {
       if (current === folderId) throw new Error("不能把文件夹移动到其子文件夹");
-      const row = sqlite.prepare("SELECT parent_id AS parentId FROM question_folders WHERE id = ? AND owner_id = ? AND subject = ? AND stage = ?")
+      const row = sqlite.prepare(`SELECT parent_id AS parentId FROM question_folders f WHERE id = ? AND owner_id = ? AND (${documentSubjectSql("f")}) = ? AND stage = ?`)
         .get(current, ownerId, scope.subject, scope.stage) as { parentId: string | null } | undefined;
       if (!row) throw new Error("上级文件夹不存在");
       current = row.parentId;
@@ -47,7 +47,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ folde
     ).get(folderId, ownerId, ownerId) as { depth: number };
     assertQuestionFolderMoveDepth(depth, Number(subtree.depth));
     const duplicate = sqlite.prepare(
-      "SELECT id FROM question_folders WHERE owner_id = ? AND subject = ? AND stage = ? AND parent_id IS ? AND name = ? COLLATE NOCASE AND id <> ?",
+      `SELECT id FROM question_folders f WHERE owner_id = ? AND (${documentSubjectSql("f")}) = ? AND stage = ? AND parent_id IS ? AND name = ? COLLATE NOCASE AND id <> ?`,
     ).get(ownerId, scope.subject, scope.stage, parentId, name, folderId);
     if (duplicate) return Response.json({ error: "同一位置已有同名文件夹" }, { status: 409 });
     const timestamp = now();
@@ -66,7 +66,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ fold
     const scope = requestEducationScope(request);
   try {
     sqliteTransaction((sqlite) => {
-      const folder = sqlite.prepare("SELECT id FROM question_folders WHERE id = ? AND owner_id = ? AND subject = ? AND stage = ?").get(folderId, ownerId, scope.subject, scope.stage);
+      const folder = sqlite.prepare(`SELECT id FROM question_folders f WHERE id = ? AND owner_id = ? AND (${documentSubjectSql("f")}) = ? AND stage = ?`).get(folderId, ownerId, scope.subject, scope.stage);
       if (!folder) throw Object.assign(new Error("文件夹不存在"), { status: 404 });
       const child = sqlite.prepare("SELECT 1 FROM question_folders WHERE parent_id = ? AND owner_id = ? LIMIT 1").get(folderId, ownerId);
       const question = sqlite.prepare(

@@ -39,7 +39,9 @@ try {
   for (const response of results) assert.equal(response.status, 200, logs);
   db = new Database(path.join(dataDir, "teacher-question-bank.sqlite3"));
   const { schemaVersion } = (await call("/api/ready")).body;
-  assert.ok(Number.isInteger(schemaVersion) && schemaVersion >= 11);
+  assert.ok(Number.isInteger(schemaVersion) && schemaVersion >= 12);
+  assert.ok(db.prepare("PRAGMA table_info(questions)").all().some(row => row.name === "source_label"));
+  assert.equal(db.prepare("PRAGMA foreign_key_list(question_parts)").get().on_delete, "CASCADE");
   assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").pluck().all(),
     Array.from({ length: schemaVersion }, (_, index) => index + 1));
   assert.deepEqual(db.prepare("SELECT role FROM runtime_processes ORDER BY role").pluck().all(), ["api", "worker"]);

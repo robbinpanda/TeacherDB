@@ -3,9 +3,15 @@ import type Database from "better-sqlite3";
 import type { SourceDocument } from "./types";
 import type { DocumentGroup, DocumentSort } from "./workbench-documents";
 
-export type DocumentListOptions = { page?: number; pageSize?: number; group?: DocumentGroup; search?: string; sort?: DocumentSort; scope?: EducationScope };
+export type DocumentListOptions = { page?: number; pageSize?: number; group?: DocumentGroup; search?: string; sort?: DocumentSort; scope?: EducationScope; unclassifiedPage?: number };
 export type DocumentListResult = {
   documents: SourceDocument[];
+  unclassified?: {
+    items: Array<{ id: string; name: string; subject: string; grade: string | null }>;
+    page: number;
+    totalPages: number;
+    total: number;
+  };
   pagination: { page: number; pageSize: number; total: number; totalPages: number };
   counts: Record<DocumentGroup, number>;
   stats: { approvedQuestions: number; pendingQuestions: number; processing: number };

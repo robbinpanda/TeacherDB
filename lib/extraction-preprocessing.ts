@@ -2,13 +2,15 @@ import { Worker } from "node:worker_threads";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import type { SourceQuestionInventory } from "./source-question-inventory.ts";
+import type { PrintedSectionInventory } from "./printed-sections.ts";
 import type { PageAssetCandidate } from "./asset-review";
 
 export const PREPROCESSING_CONCURRENCY = Math.min(3, Math.max(1, Math.floor(availableParallelism() / 2)));
-type Input = { originalPath?: string; pages: Array<{ pageNumber: number; path: string }> };
+type Input = { subject?: string; originalPath?: string; pages: Array<{ pageNumber: number; path: string }> };
 export type PreprocessingProgress = { phase: "inventory" | "images"; completedPages: number };
 export type PreprocessingResult = {
   sourceInventory: SourceQuestionInventory | null; inventoryError?: string;
+  sectionInventory?: PrintedSectionInventory;
   modelImages: Array<{ page: number; dataUrl: string }>; candidates: PageAssetCandidate[];
   pageBytes: Array<{ page: number; bytes: Uint8Array }>;
   timings: { inventoryMs: number; detectMs: number; annotateMs: number; totalMs: number; pages: number };

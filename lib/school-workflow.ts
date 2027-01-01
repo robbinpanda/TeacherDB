@@ -1,5 +1,8 @@
 import "server-only";
 
+import { getPaperData } from "./question-repository";
+import { selectedParts, allQuestionTags } from "./question-parts";
+import { normalizePaperSettings } from "./paper-templates";
 import { getSqlite, sqliteTransaction } from "../db";
 import { ensureDatabase } from "../db/bootstrap";
 import { calculateAssignmentAnalytics } from "./assignment-analytics";
@@ -143,16 +146,21 @@ export async function createAssignment(ownerId: string, input: { paperId?: unkno
     dueAt = parsed.toISOString();
   }
   const sqlite = getSqlite();
-  if (!sqlite.prepare("SELECT 1 FROM papers WHERE id = ? AND owner_id = ?").get(paperId, ownerId)) throw new Error("试卷不存在");
+  const paper = await getPaperData(paperId, ownerId);
+  if (!paper) throw new Error("试卷不存在");
+  const settings = normalizePaperSettings(paper.settings, paper.questions);
   const placeholders = classIds.map(() => "?").join(",");
   const classCount = (sqlite.prepare(`SELECT COUNT(*) AS count FROM teaching_classes WHERE owner_id = ? AND archived = 0 AND id IN (${placeholders})`).get(ownerId, ...classIds) as { count: number }).count;
   if (classCount !== classIds.length) throw new Error("所选班级不存在或已归档");
-  const items = sqlite.prepare(
-    `SELECT pi.question_id AS questionId, pi.position, pi.score, q.number, q.type, q.stem,
-       q.options_json AS optionsJson, q.answer, q.analysis,
-       COALESCE((SELECT GROUP_CONCAT(t.name, char(31)) FROM question_tags qt JOIN tags t ON t.id = qt.tag_id WHERE qt.question_id = q.id), '') AS tagsText
-     FROM paper_items pi JOIN questions q ON q.id = pi.question_id WHERE pi.paper_id = ? ORDER BY pi.position`,
-  ).all(paperId) as Array<{ questionId: string; position: number; score: number; number: string; type: string; stem: string; optionsJson: string | null; answer: string; analysis: string; tagsText: string }>;
+  const scores = sqlite.prepare("SELECT question_id AS id, score, position FROM paper_items WHERE paper_id=? ORDER BY position")
+    .all(paperId) as Array<{ id: string; score: number; position: number }>;
+  const items = scores.map(row => {
+    const source = paper.questions.find(q => q.id === row.id);
+    if (!source) throw new Error("试卷题目不完整，请重新核对");
+    const { question, warning } = selectedParts(source, settings.partSelections?.[row.id]);
+    if (warning) throw new Error("请先在组卷中核对第 " + (row.position + 1) + " 题：" + warning);
+    return { ...question, questionId: row.id, position: row.position, maxScore: row.score > 0 ? row.score : 1, tags: allQuestionTags(question) };
+  });
   if (!items.length) throw new Error("试卷中没有题目");
   const id = crypto.randomUUID();
   const timestamp = now();
@@ -162,8 +170,7 @@ export async function createAssignment(ownerId: string, input: { paperId?: unkno
     if (!sqlite.prepare("SELECT 1 FROM assignments WHERE assignment_code = ?").get(candidate)) { assignmentCode = candidate; break; }
   }
   if (!assignmentCode) throw new Error("暂时无法生成作业码，请重试");
-  const normalizedItems = items.map((item) => ({ ...item, maxScore: item.score > 0 ? item.score : 1, tags: item.tagsText ? item.tagsText.split(String.fromCharCode(31)) : [] }));
-  const totalScore = normalizedItems.reduce((sum, item) => sum + item.maxScore, 0);
+  const totalScore = items.reduce((sum, item) => sum + item.maxScore, 0);
   sqliteTransaction((transaction) => {
     transaction.prepare(
       `INSERT INTO assignments (id, owner_id, paper_id, title, assignment_code, status, due_at, total_score, created_at, updated_at)
@@ -172,8 +179,9 @@ export async function createAssignment(ownerId: string, input: { paperId?: unkno
     const addClass = transaction.prepare("INSERT INTO assignment_classes (assignment_id, class_id) VALUES (?, ?)");
     classIds.forEach((classId) => addClass.run(id, classId));
     const addItem = transaction.prepare("INSERT INTO assignment_items (assignment_id, question_id, position, max_score, snapshot_json) VALUES (?, ?, ?, ?, ?)");
-    normalizedItems.forEach((item) => addItem.run(id, item.questionId, item.position, item.maxScore, JSON.stringify({
-      number: item.number, type: item.type, stem: item.stem, options: safeJson<string[]>(item.optionsJson ?? "[]", []), answer: item.answer, analysis: item.analysis, tags: item.tags,
+    items.forEach((item) => addItem.run(id, item.questionId, item.position, item.maxScore, JSON.stringify({
+      number: item.number, type: item.type, stem: item.stem, options: item.options ?? [], answer: item.answer, analysis: item.analysis, tags: item.tags,
+      subject: settings.subject, stage: settings.stage, partKeys: settings.partSelections?.[item.questionId],
     })));
     const roster = transaction.prepare(
       `SELECT cs.class_id AS classId, cs.student_id AS studentId FROM class_students cs

@@ -1,4 +1,5 @@
 import { documentScopeSql, type EducationScope } from "./education-scope.ts";
+import { noStructureIssuesSql } from "./structure-review.ts";
 import type Database from "better-sqlite3";
 
 export type BulkDeleteMode = "with_questions" | "source_only";
@@ -57,8 +58,8 @@ export function approveDocumentsWithoutReview(
   const documents = selected.map((document) => {
     changed += sqlite.prepare(
       `UPDATE questions SET status = 'approved', needs_human_review = 0, updated_at = ?
-        WHERE document_id = ? AND status <> 'approved' AND (? = 1 OR (needs_human_review = 0 AND status = 'pending'))`,
-    ).run(input.timestamp, document.id, input.skipHumanReview ? 1 : 0).changes;
+        WHERE document_id = ? AND status <> 'approved' AND ${input.skipHumanReview ? noStructureIssuesSql : "needs_human_review = 0 AND status = 'pending'"}`,
+    ).run(input.timestamp, document.id).changes;
     const counts = sqlite.prepare(
       `SELECT COUNT(*) AS total,
               COALESCE(SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END), 0) AS approved,

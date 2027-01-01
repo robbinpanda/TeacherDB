@@ -1,3 +1,4 @@
+import { printedQuestionNumber, splitSharedMaterial } from "../../../../lib/shared-material";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
@@ -21,8 +22,12 @@ export default async function UploadedPaperPage({ params, searchParams }: {
   const labels = { single: "单项选择题", multiple: "多项选择题", fill: "填空题", answer: "解答题" };
   for (const question of paper.questions) {
     let section = sections.at(-1);
-    if (!section || section.acceptedTypes[0] !== question.type) {
-      section = { id: `source-${sections.length}`, title: labels[question.type], scoreDetail: "", acceptedTypes: [question.type], defaultScore: 0, questionIds: [] };
+    const shared = !!splitSharedMaterial(question.stem);
+    const printed = printedQuestionNumber(question.sourceLabel);
+    const heading = printed ? question.sourceLabel?.replace(/第?\s*[1-9]\d{0,5}(?:\s*题)?[.．、)）\s]*$/, "").replace(/[（(]\s*$/, "").trim() : question.sourceLabel;
+    const title = heading || (shared ? "材料题" : labels[question.type]);
+    if (!section || section.title !== title) {
+      section = { id: "source-" + sections.length, title, scoreDetail: "", acceptedTypes: [question.type], defaultScore: 0, questionIds: [] };
       sections.push(section);
     }
     section.questionIds.push(question.id);

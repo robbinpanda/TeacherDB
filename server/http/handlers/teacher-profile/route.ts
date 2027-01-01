@@ -1,23 +1,14 @@
 import { getSqlite } from "../../../../db";
 import { ensureDatabase } from "../../../../db/bootstrap";
-import { chinaRegions, gradesByStage, isChinaRegion } from "../../../../lib/education-taxonomy";
+import { canonicalEducationGrade, chinaRegions, isChinaRegion } from "../../../../lib/education-taxonomy";
+import { requestEducationScope } from "../../../../lib/education-scope";
+import { readTeacherProfile, textbookPreferenceKey } from "../../../../lib/teacher-profile";
 import { now, requestOwner } from "../../../../lib/server";
 
 
-const validGrades = new Set(Object.values(gradesByStage).flat());
-
-function profile(ownerId: string) {
-  const row = getSqlite().prepare(
-    "SELECT preferred_region AS region, preferred_textbook AS textbook, preferred_grades_json AS gradesJson FROM app_settings WHERE owner_id = ?",
-  ).get(ownerId) as { region: string | null; textbook: string | null; gradesJson: string } | undefined;
-  let grades: string[] = [];
-  try { grades = JSON.parse(row?.gradesJson ?? "[]") as string[]; } catch { grades = []; }
-  return { region: row?.region ?? "全国", textbook: row?.textbook ?? "人教版", grades };
-}
-
 export async function GET(request: Request) {
   await ensureDatabase();
-  return Response.json({ profile: profile(requestOwner(request)), regions: chinaRegions });
+  return Response.json({ profile: readTeacherProfile(getSqlite(), requestOwner(request), requestEducationScope(request)), regions: chinaRegions });
 }
 
 export async function PATCH(request: Request) {
@@ -27,19 +18,21 @@ export async function PATCH(request: Request) {
     const region = payload.region ?? "全国";
     if (!isChinaRegion(region)) throw new Error("地区选项无效");
     const textbook = typeof payload.textbook === "string" ? payload.textbook.trim() : "";
-    if (!textbook || textbook.length > 32 || /[\u0000-\u001f]/.test(textbook)) throw new Error("教材版本无效");
+    if (typeof payload.textbook !== "string" || textbook.length > 32 || /[\u0000-\u001f]/.test(textbook)) throw new Error("教材版本无效");
     if (!Array.isArray(payload.grades)) throw new Error("任教年级格式无效");
-    const grades = Array.from(new Set(payload.grades.map(String).filter((grade) => validGrades.has(grade)))).slice(0, 12);
-    if (grades.length !== payload.grades.length) throw new Error("任教年级包含无效选项");
+    const grades = Array.from(new Set(payload.grades.map(canonicalEducationGrade)));
+    if (grades.includes(undefined)) throw new Error("任教年级包含无效选项");
     const ownerId = requestOwner(request);
+    const key = textbookPreferenceKey(requestEducationScope(request));
     const timestamp = now();
     getSqlite().prepare(
-      `INSERT INTO app_settings (owner_id, preferred_region, preferred_textbook, preferred_grades_json, updated_at)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO app_settings (owner_id, preferred_region, preferred_textbooks_json, preferred_grades_json, updated_at)
+       VALUES (?, ?, json_object(?, ?), ?, ?)
        ON CONFLICT(owner_id) DO UPDATE SET preferred_region = excluded.preferred_region,
-         preferred_textbook = excluded.preferred_textbook, preferred_grades_json = excluded.preferred_grades_json,
+         preferred_textbooks_json = json_set(app_settings.preferred_textbooks_json, ?, ?),
+         preferred_grades_json = excluded.preferred_grades_json,
          updated_at = excluded.updated_at`,
-    ).run(ownerId, region, textbook, JSON.stringify(grades), timestamp);
+    ).run(ownerId, region, key, textbook, JSON.stringify(grades), timestamp, '$."' + key + '"', textbook);
     return Response.json({ profile: { region, textbook, grades } });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "保存教学画像失败" }, { status: 400 });

@@ -60,8 +60,9 @@ export function paginatePaper(blocks: MeasuredPaperBlock[], pageHeight: number, 
       heading = true;
       dimensions = size();
     }
-    // Preserve the required writing area when a long question needs a continuation.
-    if (used + dimensions.height > pageHeight + 0.5 && page.header && headerHeight > 0 && block.contentHeight + (heading ? block.headingHeight : 0) > pageHeight - used) {
+    // The header also occupies the second column. Only writing space can
+    // continue on the next page; the measured objective gap must fit here.
+    if (page.header && headerHeight > 0 && used + dimensions.height - dimensions.blank > pageHeight + 0.5) {
       newPage(block.answer);
       heading = true;
       dimensions = size();

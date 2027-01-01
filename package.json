@@ -25,6 +25,7 @@
     "restore": "node scripts/restore.mjs",
     "doctor": "node scripts/doctor.mjs",
     "queue:verify": "node scripts/verify-queue.mjs",
+    "tags:export": "node --experimental-strip-types scripts/export-teaching-tags.mjs",
     "skills:verify": "node scripts/verify-teaching-skills.mjs",
     "variations:verify": "node scripts/verify-variation-workflow.mjs",
     "review:verify": "node --experimental-strip-types scripts/verify-review-fixes.mjs",

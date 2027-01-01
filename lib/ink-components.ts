@@ -1,7 +1,7 @@
 export type InkComponent = { x: number; y: number; width: number; height: number; area: number };
 
-/** Exact Chebyshev-radius-3 connectivity, using row runs instead of 49 neighbors per ink pixel. */
-export function findInkComponents(data: Uint8Array, width: number, height: number): InkComponent[] {
+/** Chebyshev connectivity using row runs. A tighter radius separates inline formulae from the neighbouring text. */
+export function findInkComponents(data: Uint8Array, width: number, height: number, radius: 1 | 2 | 3 = 3): InkComponent[] {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || data.length !== width * height) {
     throw new Error("Invalid grayscale image dimensions");
   }
@@ -36,7 +36,7 @@ export function findInkComponents(data: Uint8Array, width: number, height: numbe
     };
     for (let x = 0, offset = y * width; x < width; x++) {
       if (data[offset + x] > 220) continue;
-      if (left < 0 || x - right > 3) { finish(); left = x; area = 0; }
+      if (left < 0 || x - right > radius) { finish(); left = x; area = 0; }
       right = x; area++;
     }
     finish();
@@ -44,12 +44,12 @@ export function findInkComponents(data: Uint8Array, width: number, height: numbe
       let cursor = 0;
       for (const id of row) {
         const current = runs[id];
-        while (cursor < previous.length && runs[previous[cursor]].right < current.left - 3) cursor++;
-        for (let i = cursor; i < previous.length && runs[previous[i]].left <= current.right + 3; i++) join(id, previous[i]);
+        while (cursor < previous.length && runs[previous[cursor]].right < current.left - radius) cursor++;
+        for (let i = cursor; i < previous.length && runs[previous[i]].left <= current.right + radius; i++) join(id, previous[i]);
       }
     }
     previousRows.push(row);
-    if (previousRows.length > 3) previousRows.shift();
+    if (previousRows.length > radius) previousRows.shift();
   }
   // Preserve raster discovery order: downstream candidate IDs must not change.
   return runs.filter((run, id) => run.parent === id && run.area >= 4).sort((a, b) => a.first - b.first)

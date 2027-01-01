@@ -20,6 +20,7 @@ export function calculateAssignmentAnalytics(items: AnalyticsItem[], submissions
   });
   const tagAccumulator = new Map<string, { earned: number; maximum: number }>();
   questionRows.forEach((question) => question.tags.forEach((tag) => {
+    if (/^(?:情境|用途|材料|教材|地区|课程标准|文内高频)·/.test(tag)) return;
     const current = tagAccumulator.get(tag) ?? { earned: 0, maximum: 0 };
     current.earned += question.earned;
     current.maximum += question.maximum;

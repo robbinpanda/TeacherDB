@@ -1,10 +1,12 @@
-import { stageFromGrade } from "../../../../../lib/education-taxonomy";
-import { normalizeEducationScope, requestEducationScope } from "../../../../../lib/education-scope";
+import { replaceParts } from "../../../../../db/question-parts";
+import { importedDocumentId } from "../../../../../lib/material-groups";
+import { canonicalEducationSubject, stageFromGrade, stageLabel } from "../../../../../lib/education-taxonomy";
+import { requestEducationScope } from "../../../../../lib/education-scope";
 import { getSqlite, sqliteTransaction } from "../../../../../db";
 import { ensureDatabase } from "../../../../../db/bootstrap";
 import { deleteFile, putFile } from "../../../../../lib/file-storage";
 import { validateImportedImage } from "../../../../../lib/imported-image";
-import { MAX_PACKAGE_BYTES, readQuestionPackage } from "../../../../../lib/question-package";
+import { MAX_PACKAGE_BYTES, readQuestionPackage, type SharedQuestion } from "../../../../../lib/question-package";
 import { now, requestOwner } from "../../../../../lib/server";
 import { readFormDataPayload } from "../../../../../lib/request-payload";
 
@@ -19,8 +21,29 @@ function extension(mimeType: string) {
   return "jpg";
 }
 
+// The package reader has already resolved known aliases. Only an explicit
+// teacher choice can assign a previously unknown subject, across all sources.
+function mapSubjects(questions: SharedQuestion[], form: FormData) {
+  const unknown = new Set(questions.map(q => q.source.subject).filter(name => !canonicalEducationSubject(name)));
+  const raw = form.getAll("subjectMappings");
+  const invalid = new Error("共享包学科选择无效，请为每个未识别学科选择一次对应学科");
+  if (raw.length > 1 || (raw.length && typeof raw[0] !== "string")) throw invalid;
+  let mappings: unknown;
+  try { mappings = raw.length ? JSON.parse(String(raw[0])) : []; }
+  catch { throw invalid; }
+  if (!Array.isArray(mappings) || mappings.length > unknown.size) throw invalid;
+  const selected = new Map<string, string>();
+  for (const item of mappings) {
+    const target = canonicalEducationSubject(item?.to);
+    if (!target || !unknown.has(item?.from) || selected.has(item.from)) throw invalid;
+    selected.set(item.from, target);
+  }
+  if (selected.size !== unknown.size) return [...unknown];
+  for (const { source } of questions) source.subject = selected.get(source.subject) ?? source.subject;
+  return [];
+}
+
 export async function POST(request: Request) {
-  await ensureDatabase();
   const ownerId = requestOwner(request);
   const contentLength = Number(request.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > MAX_PACKAGE_BYTES + 1024 * 1024) {
@@ -37,6 +60,11 @@ export async function POST(request: Request) {
     if (file.size > MAX_PACKAGE_BYTES) return Response.json({ error: "共享包不能超过 50 MB" }, { status: 413 });
     if (!file.name.toLowerCase().endsWith(".jianti")) return Response.json({ error: "仅支持拣题导出的 .jianti 文件" }, { status: 400 });
     const questionPackage = readQuestionPackage(new Uint8Array(await file.arrayBuffer()));
+    const unknownSubjects = mapSubjects(questionPackage.questions, form);
+    if (unknownSubjects.length) {
+      return Response.json({ code: "unknown_subjects", unknownSubjects, error: "共享包中有未识别的学科，请选择对应学科后再导入" }, { status: 422 });
+    }
+    await ensureDatabase();
     const timestamp = now();
     const staleBefore = new Date(Date.now() - 30 * 60 * 1000).toISOString();
     getSqlite().prepare(
@@ -72,18 +100,21 @@ export async function POST(request: Request) {
     }
 
     const documentIds = new Map<string, string>();
+    const groupedSources = new Set(questionPackage.sourceGroups?.map(group => group.documentKey));
     for (const question of questionPackage.questions) {
-      if (!documentIds.has(question.source.documentKey)) documentIds.set(question.source.documentKey, crypto.randomUUID());
+      const key = question.source.documentKey;
+      if (!documentIds.has(key)) documentIds.set(key, importedDocumentId(groupedSources.has(key)));
     }
 
     const outcome = sqliteTransaction((sqlite) => {
       const rootName = `导入 · ${cleanFolderName(questionPackage.title)}`.slice(0, 80);
       const roots = new Map<string, string>();
+      const destinations: string[] = [];
       const folderIds = new Map<string, string>();
       const questionFolderIds = new Map<string, string>();
       const currentScope = requestEducationScope(request);
       for (const question of questionPackage.questions) {
-        const scope = normalizeEducationScope({ subject: question.source.subject, stage: stageFromGrade(question.source.grade) });
+        const scope = { subject: question.source.subject, stage: stageFromGrade(question.source.grade) };
         const scopeKey = JSON.stringify([scope.subject, scope.stage]);
         let root = roots.get(scopeKey);
         if (!root) {
@@ -93,6 +124,7 @@ export async function POST(request: Request) {
           while (existingNames.has(name)) name = `${rootName.slice(0, 65)} (${suffix++})`;
           sqlite.prepare("INSERT INTO question_folders (id, owner_id, parent_id, name, created_at, updated_at, subject, stage) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)").run(root, ownerId, name, timestamp, timestamp, scope.subject, scope.stage);
           roots.set(scopeKey, root);
+          destinations.push(stageLabel(scope.stage) + " · " + scope.subject);
         }
         let parentId = root;
         let pathKey = scopeKey;
@@ -142,6 +174,8 @@ export async function POST(request: Request) {
           question.variationKind, question.variationReview?.status ?? null,
           question.variationReview ? JSON.stringify(question.variationReview) : null, timestamp, timestamp,
         );
+        if (question.sourceLabel) sqlite.prepare("UPDATE questions SET source_label=? WHERE id=?").run(question.sourceLabel, id);
+        replaceParts(sqlite, id, question.stem, question.parts);
         for (const tag of question.tags) {
           sqlite.prepare("INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, ?)").run(crypto.randomUUID(), tag, timestamp);
           sqlite.prepare("INSERT OR IGNORE INTO question_tags (question_id, tag_id) SELECT ?, id FROM tags WHERE name = ?").run(id, tag);
@@ -166,13 +200,14 @@ export async function POST(request: Request) {
       sqlite.prepare(
         "UPDATE bank_imports SET question_count = ?, status = 'complete', updated_at = ? WHERE id = ? AND owner_id = ?",
       ).run(questionPackage.questions.length, timestamp, importId, ownerId);
-      return { rootFolderId: rootId, rootFolderName: rootName };
+      return { rootFolderId: rootId, rootFolderName: rootName, destinations };
     });
     return Response.json({
       imported: questionPackage.questions.length,
       packageTitle: questionPackage.title,
       rootFolderId: outcome.rootFolderId,
       rootFolderName: outcome.rootFolderName,
+      destinations: outcome.destinations,
     }, { status: 201 });
   } catch (error) {
     await Promise.allSettled(storedKeys.map((key) => deleteFile(key)));

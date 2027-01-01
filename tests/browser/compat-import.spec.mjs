@@ -142,7 +142,8 @@ test("真实导入 → 本机模拟视觉模型 → 审核入库 → 组卷 → 
     for await (const data of req) body += data;
     sawImage ||= body.includes("data:image/");
     const question = { number: "1", stem: "解方程 x + 1 = 2，求 x 的值。", type: "fill", options: [], answer: "1",
-      analysis: "两边同时减去一。", firstLinePage: 1, assets: [], tags: ["方程"], expectedImageCount: 0, missingImages: [], unlocatedImages: false };
+      analysis: "两边同时减去一。", answerSource: "answer", uncertainties: [], firstLinePage: 1, assets: [], tags: ["方程"],
+      uniqueImageCount: 0, selectedImageCount: 0, missingImages: [], unlocatedImages: false, needsHumanReview: false };
     res.writeHead(200, { "content-type": "text/event-stream" });
     for (const record of [{ event: "meta", questionCount: 1 }, { event: "question", question }, { event: "done" }]) {
       res.write("data: " + JSON.stringify({ choices: [{ delta: { content: JSON.stringify(record) + "\n" } }] }) + "\n\n");

@@ -1,4 +1,4 @@
-import { requestEducationScope, documentScopeSql, type EducationScope } from "../../../../lib/education-scope";
+import { documentSubjectSql, requestEducationScope, documentScopeSql, type EducationScope } from "../../../../lib/education-scope";
 import { getSqlite } from "../../../../db";
 import { ensureDatabase } from "../../../../db/bootstrap";
 import { MAX_QUESTION_FOLDER_DEPTH } from "../../../../lib/question-folder-rules";
@@ -21,7 +21,7 @@ function ownedParent(ownerId: string, parentId: unknown, scope: EducationScope) 
   let depth = 0;
   while (current) {
     const row = sqlite.prepare(
-      "SELECT parent_id AS parentId FROM question_folders WHERE id = ? AND owner_id = ? AND subject = ? AND stage = ?",
+      `SELECT parent_id AS parentId FROM question_folders f WHERE id = ? AND owner_id = ? AND (${documentSubjectSql("f")}) = ? AND stage = ?`,
     ).get(current, ownerId, scope.subject, scope.stage) as { parentId: string | null } | undefined;
     if (!row) throw new Error("上级文件夹不存在");
     current = row.parentId;
@@ -41,7 +41,7 @@ export async function GET(request: Request) {
             COUNT(CASE WHEN d.id IS NOT NULL AND q.status = 'approved' THEN q.id END) AS questionCount
        FROM question_folders f LEFT JOIN questions q ON q.folder_id = f.id
        LEFT JOIN documents d ON d.id = q.document_id AND d.owner_id = f.owner_id${filter.sql}
-      WHERE f.owner_id = ? AND f.subject = ? AND f.stage = ? GROUP BY f.id ORDER BY f.name COLLATE NOCASE`,
+      WHERE f.owner_id = ? AND (${documentSubjectSql("f")}) = ? AND f.stage = ? GROUP BY f.id ORDER BY f.name COLLATE NOCASE`,
   ).all(...filter.params, ownerId, scope.subject, scope.stage);
   return Response.json({ folders });
 }
@@ -55,7 +55,7 @@ export async function POST(request: Request) {
     const scope = requestEducationScope(request);
     const parentId = ownedParent(ownerId, payload.parentId, scope);
     const duplicate = getSqlite().prepare(
-      "SELECT id FROM question_folders WHERE owner_id = ? AND subject = ? AND stage = ? AND parent_id IS ? AND name = ? COLLATE NOCASE",
+      `SELECT id FROM question_folders f WHERE owner_id = ? AND (${documentSubjectSql("f")}) = ? AND stage = ? AND parent_id IS ? AND name = ? COLLATE NOCASE`,
     ).get(ownerId, scope.subject, scope.stage, parentId, name);
     if (duplicate) return Response.json({ error: "同一位置已有同名文件夹" }, { status: 409 });
     const id = crypto.randomUUID();

@@ -1,5 +1,5 @@
 import { canonicalEducationSubject } from "../../../../../lib/education-taxonomy";
-import { documentStageSql } from "../../../../../lib/education-scope";
+import { documentStageSql, documentSubjectSql } from "../../../../../lib/education-scope";
 import { sqliteTransaction } from "../../../../../db";
 import { ensureDatabase } from "../../../../../db/bootstrap";
 import { deleteDocumentFile } from "../../../../../lib/file-storage";
@@ -70,22 +70,30 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
     || (payload.error?.length ?? 0) > 4_000) {
     return Response.json({ error: "文档信息字段过长" }, { status: 400 });
   }
-  const normalizedSubject = payload.subject === undefined ? undefined : canonicalEducationSubject(payload.subject) ?? (payload.subject?.trim() ? payload.subject : null);
+  const normalizedSubject = canonicalEducationSubject(payload.subject);
   const allowedStatuses = new Set<string>(documentStatuses);
   if (payload.status && !allowedStatuses.has(payload.status)) {
     return Response.json({ error: "非法文档状态" }, { status: 400 });
   }
   const outcome = sqliteTransaction((transaction) => {
     const document = transaction.prepare(
-      "SELECT status FROM documents WHERE id = ? AND owner_id = ?",
-    ).get(documentId, ownerId) as { status: string } | undefined;
+      "SELECT status, subject, grade FROM documents WHERE id = ? AND owner_id = ?",
+    ).get(documentId, ownerId) as { status: string; subject: string | null; grade: string | null } | undefined;
     if (!document) return { error: "文档不存在", statusCode: 404 } as const;
+    const existing = document.subject?.trim() ?? "";
+    const submitted = payload.subject?.trim() ?? "";
+    if (payload.subject !== undefined && !normalizedSubject && submitted !== existing && (existing || submitted !== "未设置学科")) {
+      return { error: "请选择已有学科，例如“专业实务”或“综合实践”，并使用自定义标签标明具体方向。", statusCode: 400 } as const;
+    }
+    const subjectChanged = normalizedSubject && normalizedSubject !== canonicalEducationSubject(existing);
+    const gradeChanged = payload.grade !== undefined && payload.grade !== document.grade &&
+      !(document.grade === null && payload.grade === "未设置年级");
     if (payload.status === "failed" && ["reviewing", "complete"].includes(document.status)
       && getDocumentIntegrity(transaction, documentId)?.reviewReady) {
       return { error: "原卷已有完整识别结果，重复上传失败不会覆盖现有状态", statusCode: 409 } as const;
     }
     if (payload.paperFolderId && !transaction.prepare(`SELECT 1 FROM paper_folders f JOIN documents d ON d.owner_id = f.owner_id
-      WHERE f.id = ? AND f.owner_id = ? AND d.id = ? AND f.subject = COALESCE(NULLIF(d.subject, ''), '数学') AND f.stage = (${documentStageSql()})`).get(payload.paperFolderId, ownerId, documentId)) {
+      WHERE f.id = ? AND f.owner_id = ? AND d.id = ? AND (${documentSubjectSql("f")}) = (${documentSubjectSql()}) AND f.stage = (${documentStageSql()})`).get(payload.paperFolderId, ownerId, documentId)) {
       return { error: "目标文件夹不存在", statusCode: 400 } as const;
     }
     if (payload.status && !canTransitionDocument(document.status, payload.status)) {
@@ -116,8 +124,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
     if (payload.name !== undefined) add("name", payload.name.trim());
     if (payload.paperFolderId !== undefined) add("paper_folder_id", payload.paperFolderId || null);
     if (payload.status) add("status", payload.status);
-    if (normalizedSubject !== undefined) add("subject", normalizedSubject);
-    if (payload.grade !== undefined) add("grade", payload.grade || null);
+    if (subjectChanged) add("subject", normalizedSubject);
+    if (gradeChanged) add("grade", payload.grade || null);
     if (payload.year !== undefined) add("source_year", payload.year);
     if (payload.examType !== undefined) add("source_exam_type", payload.examType || null);
     if (payload.region !== undefined) add("source_region", payload.region || null);
@@ -127,17 +135,17 @@ export async function PATCH(request: Request, context: { params: Promise<{ docum
     transaction.prepare(
       `UPDATE documents SET ${assignments.join(", ")} WHERE id = ? AND owner_id = ?`,
     ).run(...values, documentId, ownerId);
-    if (payload.subject !== undefined || payload.grade !== undefined) {
+    if (subjectChanged || gradeChanged) {
       // Metadata corrections move the source and its questions into the new scope.
       // Existing folders belong to a single scope, so incompatible links become unfiled.
       transaction.prepare(`UPDATE documents AS d SET paper_folder_id = NULL WHERE d.id = ? AND d.owner_id = ?
         AND paper_folder_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM paper_folders f
           WHERE f.id = d.paper_folder_id AND f.owner_id = d.owner_id
-            AND f.subject = COALESCE(NULLIF(d.subject, ''), '数学') AND f.stage = (${documentStageSql()}))`).run(documentId, ownerId);
+            AND (${documentSubjectSql("f")}) = (${documentSubjectSql()}) AND f.stage = (${documentStageSql()}))`).run(documentId, ownerId);
       transaction.prepare(`UPDATE questions SET folder_id = NULL WHERE document_id = ? AND folder_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM question_folders f JOIN documents d ON d.id = questions.document_id
           WHERE f.id = questions.folder_id AND f.owner_id = d.owner_id
-            AND f.subject = COALESCE(NULLIF(d.subject, ''), '数学') AND f.stage = (${documentStageSql()}))`).run(documentId);
+            AND (${documentSubjectSql("f")}) = (${documentSubjectSql()}) AND f.stage = (${documentStageSql()}))`).run(documentId);
     }
     return { saved: true, status: payload.status ?? document.status, ...(normalizedSubject !== undefined ? { subject: normalizedSubject } : {}) } as const;
   });

@@ -46,6 +46,9 @@ const server = createServer(async (req, res) => {
   }
   extractionCalls++;
   assert.ok(!request.messages[0].content.includes("confidence 必须"));
+  const originals = request.messages.find(message => message.role === "user").content.filter(item => item.type === "image_url");
+  assert.equal(originals.length, 3, "recognition sees all source pages");
+  assert.equal(new Set(originals.map(item => item.image_url.url)).size, 3, "distinct source pages cannot be repeated");
   const records = [{ event: "meta", questionCount: 6 }, ...Array.from({ length: 6 }, (_, i) => ({ event: "question",
     question: i === 5 ? { ...rawQuestion(6), answerPages: [] } : rawQuestion(i + 1) })), { event: "done" }];
   res.writeHead(200, { "content-type": "text/event-stream" });
@@ -78,7 +81,11 @@ try {
   db.prepare("INSERT INTO document_jobs (document_id,owner_id,status,queued_at,updated_at) VALUES (?,'local-demo','queued',?,?)").run(id, timestamp, timestamp);
   for (let page = 1; page <= 3; page++) {
     const key = `${id}/page-${page}.png`;
-    await putFile(key, await sharp({ create: { width: 500, height: 500, channels: 3, background: "white" } }).png().toBuffer());
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500">
+      <rect width="500" height="500" fill="white"/><path d="M35 40H${100 + page * 75}" stroke="black" stroke-width="3"/>
+      <text x="35" y="85" font-size="24">${page === 3 ? "Answers 1-6: 2" : "Sheet " + page + "   1 + 1 = ____"}</text>
+    </svg>`;
+    await putFile(key, await sharp(Buffer.from(svg)).png().toBuffer());
     db.prepare("INSERT INTO pages (id,document_id,page_number,storage_key,width,height,created_at) VALUES (?,?,?,?,500,500,?)").run(`p-${page}`, id, page, key, timestamp);
     db.prepare("INSERT INTO extraction_runs (id,document_id,page_id,page_number,provider,model,status,idempotency_key,created_at) VALUES (?,?,?,?,'pending','pending','queued',?,?)")
       .run(`run-${page}`, id, `p-${page}`, page, `${id}:page:${page}:extract-v4`, timestamp);
@@ -86,6 +93,8 @@ try {
   assert.equal(automaticAiReviewEnabled("local-demo"), false, "existing/new owners default to off");
   const withoutReview = await extractDocument("local-demo", { documentId: id, profileId: "fixture" });
   assert.equal(withoutReview.status, 200, JSON.stringify(withoutReview.body));
+  assert.equal(withoutReview.body.questions.length, 6);
+  assert.equal(extractionCalls, 1);
   assert.equal(reviewRequests.length, 0, "default-off makes no secondary model calls");
   assert.ok(withoutReview.body.questions.every(q => q.aiReview == null && !q.needsHumanReview));
   assert.equal((await finalizeDocument("local-demo", id)).status, 200);
@@ -118,6 +127,8 @@ try {
     assert.ok(!text.includes("confidence"));
   }
   const questions = result.body.questions;
+  assert.deepEqual(questions.map(q => [q.number, q.stem, q.answer]),
+    Array.from({ length: 6 }, (_, i) => [String(i + 1), rawQuestion(i + 1).stem, "2"]));
   assert.deepEqual(questions.map(q => q.aiReview.status), ["passed", "issues", "failed", "failed", "passed", "passed"]);
   assert.deepEqual(questions.map(q => q.needsHumanReview), [false, true, true, true, false, false]);
   assert.ok(questions.every(q => q.confidence === 0));

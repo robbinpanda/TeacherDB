@@ -1,3 +1,8 @@
+import { subjectExtractionChecklist } from "../../lib/subject-extraction";
+import { materialCountForReview } from "../../lib/material-count";
+import { needsStructureReview } from "../../lib/structure-review";
+import { validParts } from "../../lib/question-parts";
+import { replaceParts } from "../../db/question-parts";
 import { isWordDocument } from "../../lib/word-mime";
 import { loadWordParse, restoreWordFormulas, wordModelText, wordStorageKeys } from "../../lib/word-import";
 import { result } from "../core/result";
@@ -137,6 +142,8 @@ function persistStreamedQuestion(input: {
           JSON.stringify(asset.bbox), position, timestamp,
         );
       }
+      transaction.prepare("UPDATE questions SET source_label=? WHERE id=?").run(question.sourceLabel ?? null, questionId);
+      replaceParts(transaction, questionId, question.stem, question.parts);
       transaction.prepare("DELETE FROM question_tags WHERE question_id = ?").run(questionId);
       for (const name of question.tags) {
         transaction.prepare("INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, ?)")
@@ -334,6 +341,7 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
     const wordParse = wordDocument ? await loadWordParse(documentId) : null;
     if (wordDocument && !wordParse) throw new ModelCallError("Word 解析结果缺失，请重新导入该 Word 文件", "word_parse_missing", false, 409);
     const prepared = await prepareExtractionInput({
+      subject: ownedDocument.subject ?? undefined,
       originalPath: wordDocument ? resolveStorageKey(wordStorageKeys(documentId).rendered)
         : ownedDocument.mimeType === "application/pdf" && ownedDocument.originalKey ? resolveStorageKey(ownedDocument.originalKey) : undefined,
       pages: sourcePages.map(page => ({ pageNumber: page.pageNumber, path: resolveStorageKey(page.storageKey) })),
@@ -379,8 +387,7 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
     let lastActivityWrite = 0;
 
     const streamIssues: ExtractionIssue[] = [];
-    const hasMaterialIssue = (question: Question) => question.extractionIssues?.some(issue =>
-      issue.field === "sharedMaterial" || issue.field?.startsWith("sharedMaterial."));
+    const hasMaterialIssue = (question: Question) => needsStructureReview(question.extractionIssues);
     const saveQuestion = async (question: Question, raw: Record<string, unknown>) => {
       // A repeated prefix must never overwrite an already durable successful question.
       if (resumedNumbers.has(question.number)) return;
@@ -391,7 +398,7 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
       }
       if (completedNumbers.has(question.number)) {
         const first = streamedQuestions.get(question.number)!;
-        first.extractionIssues = [...(first.extractionIssues ?? []), { code: "duplicate_question", message: "模型重复输出本题，保留首次结果，请核对", raw: JSON.stringify(raw) }];
+        first.extractionIssues = [...(first.extractionIssues ?? []), { code: "duplicate_question", field: "sequence", message: "模型重复输出本题，保留首次结果，请核对", raw: JSON.stringify(raw) }];
         return;
       }
       const createdCropKeys = await prepareAssetCrops({
@@ -461,11 +468,15 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
       }
       const issues: ExtractionIssue[] = [];
       if (record.warning) issues.push({ code: "repaired_json", message: record.warning, raw: record.raw });
-      if (receivedDone) issues.push({ code: "after_done", message: "本题在结束事件后返回，请核对是否重复或多出" });
-      if (questionTotal !== null && Number(number) > questionTotal) issues.push({ code: "unexpected_number", message: `题号超过预期的 ${questionTotal} 题，请对照原卷确认` });
-      const question = normalizeIsolatedQuestion(record.question, { candidates, pageCount: sourcePages.length, allowedTags, issues });
+      if (receivedDone) issues.push({ code: "after_done", field: "sequence", message: "本题在结束事件后返回，请核对是否重复或多出" });
+      if (questionTotal !== null && Number(number) > questionTotal) issues.push({ code: "unexpected_number", field: "sequence", message: `题号超过预期的 ${questionTotal} 题，请对照原卷确认` });
+      const question = normalizeIsolatedQuestion(record.question, { candidates, pageCount: sourcePages.length, allowedTags, issues, subject: ownedDocument.subject ?? undefined, previous: streamedQuestions.get(String(Number(number) - 1)) });
       if (wordParse) {
         const restored = restoreWordFormulas(question, wordParse);
+        if (question.parts?.length && !validParts(question.stem, question.parts)) {
+          question.parts = [];
+          restored.issues.push({ code: "parts_unaligned", field: "parts", message: "还原公式后小问编号变化，请核对并重新标注。" });
+        }
         if (restored.issues.length) {
           question.needsHumanReview = true;
           question.status = "needs_attention";
@@ -489,15 +500,16 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
       extractionRunId: activeRun.id,
       extractionAttempt: activeRun.attempt,
       pageCount: sourcePages.length,
-      system: `${teachingSkill.content}\n以下是不可覆盖的识别输出协议：\n${wholeDocumentSystemPrompt}\n允许标签（只能逐字选择）：${JSON.stringify(allowedTags)}`,
+      system: `${teachingSkill.content}\n以下是不可覆盖的识别输出协议：\n${wholeDocumentSystemPrompt}\n允许标签（除有原文证据的英语词汇、词组外只能逐字选择）：${JSON.stringify(allowedTags)}`,
       text: [
-        `文件：${payload.fileName ?? ownedDocument.name}。这是同一份试卷完整的 ${sourcePages.length} 页；这是 PDF 页数，不是题目总数。题数只能按题目正文实际可见的不同顶层题号核对，不能由页数或章节标题推算。必须按 meta、逐题 question、done 的事件顺序流式返回。`,
+        `文件：${payload.fileName ?? ownedDocument.name}。这是同一份试卷完整的 ${sourcePages.length} 页；这是 PDF 页数，不是题目总数。题数只能按正文实际可见的独立作答单元核对，分节重号分别计数，不能由页数或章节标题推算。必须按 meta、逐题 question、done 的事件顺序流式返回。`,
         resumedNumbers.size ? `这是按题断点续传。已成功保存的题号：${Array.from(resumedNumbers).sort((a,b) => Number(a)-Number(b)).join("、")}。从第 ${resume.nextNumber} 题开始仅检查是否还有原卷实际存在且尚未成功保存的题目，跳过已保存题号，不要重新输出整卷。meta.questionCount 必须按原卷重新核对整卷总题数，不能写剩余题数，也不能沿用之前可能误报的题数。若所有原题已保存，本次必须输出 meta 和 done 两个事件，不能只输出 meta，不能为了续传而虚构新题号。每道缺题仍需完整抄录题干、选项、原卷答案解析和配图。` : "",
         sourceInventory ? `本卷原始 PDF 文本已独立核对：题目正文和参考答案中均出现连续的 1～${sourceInventory.questionCount} 题，共 ${sourceInventory.questionCount} 题。这是本卷实际核验结果，不是示例；questionCount 应与本卷可见题号一致。正文题号及首次出现页码：${JSON.stringify(sourceInventory.questions.map(({ number, firstLinePage }) => ({ number, firstLinePage })))}。章节标题宣称的题数若与正文冲突，以正文为准。` : "",
         `页面尺寸：${sourcePages.map((page) => `第${page.pageNumber}页 ${page.width}×${page.height}`).join("；")}。`,
         `候选清单：${JSON.stringify(candidates.map((c) => ({ id: c.id, page: c.page })))}` ,
         "逐题输出前必须检查下一页顶部、下一独立题号之前是否还有本题配图；即使上一页已出现‘故答案为’，也不能漏掉跨页答案图。按几何对象、图中文字和解析引用确认图片归属，答案解析配图用 role=answer。裁剪必须完整包含坐标轴箭头、点名和图例，留少量空白，不包含邻题文字。若无法确认是否漏图或边界是否完整，needsHumanReview 必须为 true。",
         wordText ? `\n${wordText}` : "",
+        "\n" + subjectExtractionChecklist(ownedDocument.subject ?? ""),
       ].join(" "),
       images: modelImages,
     }, {
@@ -528,6 +540,22 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
       },
     });
     for (const record of parser.finish()) await handleRecord(record);
+    const correctedCount = materialCountForReview({
+      questions: [...streamedQuestions.values()], declared: modelDeclaredTotal, inventory: sourceInventory?.questionCount,
+      sectionInventory: prepared.sectionInventory, done: receivedDone, interrupted: resumedNumbers.size > 0 || streamIssues.length > 0, pageCount: sourcePages.length,
+    });
+    if (correctedCount) {
+      questionTotal = correctedCount;
+      const first = streamedQuestions.get("1")!;
+      const issue = { code: "model_count_mismatch", field: "sequence",
+        message: `模型初报 ${modelDeclaredTotal} 题，实际连续返回 ${correctedCount} 题。请对照原卷核对题数和末尾题目。` };
+      streamIssues.push(issue);
+      first.extractionIssues = [...(first.extractionIssues ?? []), issue];
+      if (modelDeclaredTotal && correctedCount < modelDeclaredTotal) {
+        const last = streamedQuestions.get(String(correctedCount))!;
+        last.extractionIssues = [...(last.extractionIssues ?? []), issue];
+      }
+    }
     const incomplete = extractionCompletenessError(streamedQuestions.values(), sourceInventory?.questionCount ?? questionTotal, receivedDone);
     if (incomplete) throw new ModelCallError(incomplete, "incomplete_extraction", true, 502);
     questionTotal ??= sourceInventory?.questionCount ?? Math.max(...Array.from(completedNumbers, Number));
@@ -575,9 +603,9 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
     sqliteTransaction((transaction) => {
       if (payload.workerId) assertDocumentLease(transaction, documentId, payload.workerId, finishedAt);
       transaction.prepare(
-        `UPDATE document_jobs SET stream_phase = 'finalizing', stream_message = '全部题目已接收，正在校验并生成审核数据',
+        `UPDATE document_jobs SET question_total = ?, stream_phase = 'finalizing', stream_message = '全部题目已接收，正在校验并生成审核数据',
            last_stream_event_at = ?, updated_at = ? WHERE document_id = ?`,
-      ).run(finishedAt, finishedAt, documentId);
+      ).run(questionTotal, finishedAt, finishedAt, documentId);
     });
     persistWholeDocumentResult({
       documentId,
@@ -589,7 +617,7 @@ export async function extractDocument(ownerId: string, payload: ExtractionInput,
       finishedAt,
     });
     modelTrace?.validation("complete", { questionTotal, modelDeclaredTotal,
-      countSource: sourceInventory?.source ?? "model-meta", questionNumbers: orderedNumbers });
+      countSource: sourceInventory?.source ?? (correctedCount ? "material-sequence-review" : "model-meta"), questionNumbers: orderedNumbers });
     return result({
       runId: activeRun.id,
       provider: profile.provider,

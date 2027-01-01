@@ -25,7 +25,8 @@ export function useQuestionBasket(ownerId: string, subject: string, stage: strin
         const raw = window.localStorage.getItem(key), ids = readBasketIds(raw);
         let questions: QuestionWithSource[] = [];
         if (ids.length) {
-          const response = await fetch(`/api/exports/questions?format=json&ids=${encodeURIComponent(ids.join(","))}`, { signal, cache: "no-store" });
+          const params = new URLSearchParams({ format: "json", subject, stage, ids: ids.join(",") });
+          const response = await fetch(`/api/exports/questions?${params}`, { signal, cache: "no-store" });
           const result = await response.json() as { questions?: QuestionWithSource[]; error?: string };
           if (!response.ok || !Array.isArray(result.questions)) throw new Error(result.error ?? "选题篮校验失败，请刷新重试");
           const byId = new Map(result.questions.map(question => [question.id, question]));
@@ -49,7 +50,7 @@ export function useQuestionBasket(ownerId: string, subject: string, stage: strin
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", restore);
     return () => { controller?.abort(); window.removeEventListener("storage", onStorage); window.removeEventListener("focus", restore); };
-  }, [key]);
+  }, [key, subject, stage]);
 
   function replace(next: QuestionWithSource[]) {
     try {
@@ -62,7 +63,14 @@ export function useQuestionBasket(ownerId: string, subject: string, stage: strin
 
   function add(questions: QuestionWithSource[]) {
     if (!ready) return false;
-    try { return replace(appendBasketItems(items, questions)); }
+    try {
+      const saved = readBasketIds(window.localStorage.getItem(key));
+      // A group fetch may finish after a different choice, tab or scope change.
+      if (items.length !== saved.length || items.some((item, index) => item.id !== saved[index])) {
+        setError("选题篮已更新，请核对后重新加入"); return false;
+      }
+      return replace(appendBasketItems(items, questions));
+    }
     catch (caught) { setError(caught instanceof Error ? caught.message : "加入失败"); return false; }
   }
 

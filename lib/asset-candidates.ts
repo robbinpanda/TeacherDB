@@ -1,11 +1,20 @@
 import sharp from "sharp";
 import { findInkComponents } from "./ink-components.ts";
+import type { PdfFigurePage } from "./pdf-figure-boxes.ts";
+import { assetBadges } from "./asset-badges.ts";
+import { chemistryFigures } from "./chemistry-figures.ts";
+import { completeEdgeLabels, completeMathLabels } from "./asset-edge-labels.ts";
+import { geographyFigures } from "./geography-figures.ts";
 
 export type PixelBox = { x: number; y: number; width: number; height: number };
-export type AssetCandidate = PixelBox & { id: string };
+export type AssetCandidate = PixelBox & {
+  id: string;
+  /** Pixel evidence from two aligned map captions, never supplied by the model. */
+  pairedPanel?: PixelBox;
+};
 
 /** Connected ink gives real pixel boundaries; the model only chooses semantic ownership. */
-export async function detectAssetCandidates(bytes: Buffer): Promise<{ width: number; height: number; candidates: AssetCandidate[] }> {
+export async function detectAssetCandidates(bytes: Buffer, options?: { subject?: string; pdf?: PdfFigurePage }): Promise<{ width: number; height: number; candidates: AssetCandidate[] }> {
   const { data, info } = await sharp(bytes, { limitInputPixels: 12_000_000 }).flatten({ background: "white" }).greyscale().raw().toBuffer({ resolveWithObject: true });
   const { width, height } = info;
   const components = findInkComponents(data, width, height);
@@ -22,7 +31,8 @@ export async function detectAssetCandidates(bytes: Buffer): Promise<{ width: num
     cores.push({ x, y: divider.y, width: right - x, height: divider.height,
       area: divider.area + digits.reduce((sum, c) => sum + c.area, 0) });
   }
-  const candidates: AssetCandidate[] = [];
+  const candidates: Array<AssetCandidate & { framedTable: boolean }> = [];
+  const pad = Math.max(3, Math.round(4 * scale));
   for (const core of cores) {
     const horizontalEdge = (y: number) => {
       let count = 0;
@@ -36,20 +46,44 @@ export async function detectAssetCandidates(bytes: Buffer): Promise<{ width: num
     const margin = framedTable ? 0 : 8 * scale;
     const nearby = components.filter((c) => c.x < core.x + core.width + margin && c.x + c.width > core.x - margin
       && c.y < core.y + core.height + margin && c.y + c.height > core.y - margin);
-    const pad = Math.max(3, Math.round(4 * scale));
     const x = Math.max(0, Math.min(...nearby.map((c) => c.x)) - pad);
     const y = Math.max(0, Math.min(...nearby.map((c) => c.y)) - pad);
     const right = Math.min(width, Math.max(...nearby.map((c) => c.x + c.width)) + pad);
     const bottom = Math.min(height, Math.max(...nearby.map((c) => c.y + c.height)) + pad);
     if (candidates.some((c) => Math.abs(c.x - x) + Math.abs(c.y - y) + Math.abs(c.width - (right - x)) + Math.abs(c.height - (bottom - y)) < 12 * scale)) continue;
-    candidates.push({ id: String(candidates.length + 1), x, y, width: right - x, height: bottom - y });
+    candidates.push({ id: String(candidates.length + 1), x, y, width: right - x, height: bottom - y, framedTable });
   }
-  return { width, height, candidates };
+  // Finish automatic crops after deduplication so nearby labels cannot shift candidate IDs.
+  const completed = candidates.map(({ framedTable, ...box }) =>
+    framedTable ? box : completeEdgeLabels(box, components, width, height, scale, pad));
+  // Bound optional layout searches on unusually noisy scans, reusing the same connected ink.
+  if (components.length <= 4_000 && completed.length <= 96 && components.length * completed.length <= 100_000) {
+    if (options?.subject === "数学") return { width, height,
+      candidates: completed.map(box => completeMathLabels(box, components, width, height, scale, pad)) };
+    if (options?.subject === "地理") return { width, height,
+      candidates: geographyFigures(completed, components, width, height, scale, pad) };
+  }
+  if (options?.subject !== "化学") return { width, height, candidates: completed };
+  const ink = findInkComponents(data, width, height, 1);
+  const pdf = options.pdf;
+  let embedded: PixelBox[] = [];
+  if (pdf && Math.abs(width / pdf.width - height / pdf.height) < 0.01) {
+    const sx = width / pdf.width, sy = height / pdf.height;
+    embedded = pdf.boxes.map(b => ({ x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy }));
+  }
+  return { width, height, candidates: chemistryFigures({ width, height, coarse: components, ink,
+    candidates: completed, embedded }) };
 }
 
 export async function annotateAssetCandidates(bytes: Buffer, candidates: Array<AssetCandidate & { displayLabel?: string }>) {
-  const { width, height } = await sharp(bytes).metadata();
-  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${candidates.map((c) =>
-    `<rect x="${c.x}" y="${c.y}" width="${c.width}" height="${c.height}" fill="none" stroke="${c.displayLabel ? '#007c69' : '#d000a0'}" stroke-width="2"/><rect x="${c.x + c.width + 2}" y="${c.y}" width="48" height="24" fill="white"/><text x="${c.x + c.width + 4}" y="${c.y + 18}" font-size="18" fill="${c.displayLabel ? '#007c69' : '#d000a0'}">${c.displayLabel ?? c.id}</text>`).join("")}</svg>`;
+  const { data, info: { width, height } } = await sharp(bytes, { limitInputPixels: 12_000_000 })
+    .flatten({ background: "white" }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const badges = assetBadges(data, width, height, candidates);
+  const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${candidates.map((c, i) => {
+    const color = c.displayLabel ? "#007c69" : "#d000a0";
+    const b = badges[i];
+    const label = (c.displayLabel ?? c.id).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    return `<rect x="${c.x}" y="${c.y}" width="${c.width}" height="${c.height}" fill="none" stroke="${color}" stroke-width="2"/><rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="white" fill-opacity="0.86"/><text x="${b.x + 2}" y="${b.y + 16}" font-size="16" fill="${color}">${label}</text>`;
+  }).join("")}</svg>`;
   return sharp(bytes).composite([{ input: Buffer.from(svg) }]).jpeg({ quality: 92 }).toBuffer();
 }

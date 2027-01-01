@@ -10,6 +10,7 @@ import "./resource-management.css";
 import "./workbench.css";
 import "./select-controls.css";
 import "./teacher-workflow.css";
+import "./teaching-tags.css";
 import { UndoDeleteProvider } from "../components/UndoDelete";
 
 export const metadata: Metadata = {

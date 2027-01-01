@@ -14,6 +14,8 @@ export type QuestionRegion = {
 
 export type QuestionType = "single" | "multiple" | "fill" | "answer";
 
+export type QuestionPart = { key: string; type: QuestionType; tags: string[] };
+
 export type VariationReview = {
   mode: "rules" | "multi_agent";
   status: "rules_passed" | "passed" | "revised";
@@ -45,6 +47,9 @@ export type ExtractionIssue = {
 };
 
 export type Question = {
+  updatedAt?: string;
+  parts?: QuestionPart[];
+  sourceLabel?: string;
   aiReview?: QuestionAiReview | null;
   extractionIssues?: ExtractionIssue[];
   extractionIssuesResolved?: boolean;

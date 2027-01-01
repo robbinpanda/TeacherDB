@@ -10,11 +10,11 @@ import { readJsonPayload } from "../../../../lib/request-payload";
 function validConfig(config: unknown): config is PaperTemplateConfig {
   if (!config || typeof config !== "object" || Array.isArray(config)) return false;
   const candidate = config as Partial<PaperTemplateConfig>;
-  return Array.isArray(candidate.sections) && candidate.sections.length > 0 && candidate.sections.length <= 12
+  return (candidate.byTeachingTask === undefined || typeof candidate.byTeachingTask === "boolean") && Array.isArray(candidate.sections) && candidate.sections.length > 0 && candidate.sections.length <= 12
     && candidate.sections.every((section) => !!section && typeof section === "object"
       && typeof section.id === "string" && section.id.trim().length > 0 && section.id.length <= 80
       && typeof section.title === "string" && section.title.trim().length > 0 && section.title.length <= 120
-      && typeof section.scoreDetail === "string" && section.scoreDetail.trim().length > 0 && section.scoreDetail.length <= 500
+      && typeof section.scoreDetail === "string" && section.scoreDetail.length <= 500
       && Array.isArray(section.acceptedTypes) && section.acceptedTypes.length > 0
       && section.acceptedTypes.every((type) => ["single", "multiple", "fill", "answer"].includes(type))
       && Number.isFinite(section.defaultScore) && section.defaultScore >= 0 && section.defaultScore <= 100

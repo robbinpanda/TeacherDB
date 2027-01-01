@@ -1,6 +1,10 @@
 "use client";
 import { clientId } from "../lib/client-compat";
 
+import { paperSelection, sectionsAfterPartChoice, subjectPaperTemplate } from "../lib/subject-papers";
+import { materialGroups, materialGroupKey } from "../lib/material-groups";
+import { allQuestionTags, selectedParts } from "../lib/question-parts";
+import { PaperPartPicker } from "./PaperPartPicker";
 import { TeachingDraft } from "./TeachingDraft";
 import { teachingDistribution } from "../lib/teaching-draft";
 import Link from "next/link";
@@ -36,7 +40,7 @@ function subscribeDownloadFormat(notify: () => void) {
   return () => { window.removeEventListener("storage", notify); window.removeEventListener(DOWNLOAD_FORMAT_KEY, notify); };
 }
 
-export function PaperBuilder({ questions: initialPool, initialIds, templates: initialTemplates, initialPaper }: { questions: QuestionWithSource[]; initialIds: string[]; templates: PaperTemplate[]; initialPaper?: { id: string; title: string; subtitle: string; settings: PaperSettings } }) {
+export function PaperBuilder({ questions: initialPool, initialIds, templates: initialTemplates, initialPaper, initialPartSelections }: { questions: QuestionWithSource[]; initialIds: string[]; templates: PaperTemplate[]; initialPaper?: { id: string; title: string; subtitle: string; settings: PaperSettings }; initialPartSelections?: PaperSettings["partSelections"] }) {
   const router = useRouter();
   const scope = useEducationScope();
   const paperSubject = initialPaper?.settings.subject ?? scope.subject;
@@ -44,18 +48,22 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
   const [draftQuestions, setDraftQuestions] = useState<QuestionWithSource[]>([]);
   const questions = useMemo(() => [...new Map([...initialPool, ...draftQuestions].map(q => [q.id, q])).values()], [initialPool, draftQuestions]);
   const inScope = useMemo(() => questions.filter((question) => question.source.subject === paperSubject && stageFromGrade(question.source.grade) === paperStage), [paperStage, paperSubject, questions]);
-  const tags = useMemo(() => [...new Set(inScope.flatMap(q => q.tags))].sort(), [inScope]);
+  const tags = useMemo(() => [...new Set(inScope.flatMap(allQuestionTags))].sort(), [inScope]);
   const [openRowId, setOpenRowId] = useState("");
   const [draftNotice, setDraftNotice] = useState("");
   const initialQuestions = resolveInitialPaperQuestions(questions, initialIds);
-  const [templates, setTemplates] = useState(initialTemplates);
+  const [savedTemplates, setTemplates] = useState(initialTemplates);
+  const templates = useMemo(() => {
+    const homework = savedTemplates.find(template => template.id === "preset-homework");
+    return homework ? [subjectPaperTemplate(paperSubject, paperStage, homework), ...savedTemplates] : savedTemplates;
+  }, [paperStage, paperSubject, savedTemplates]);
   const availableTemplates = useMemo(() => templates.filter((template) => (template.subject === "*" || template.subject === paperSubject) && (template.subject === "*" || template.stage === paperStage)), [paperStage, paperSubject, templates]);
   const preferredTemplate = availableTemplates.find((template) => template.id === `preset-${paperStage}-math-exam`) ?? availableTemplates[0] ?? initialTemplates[0];
   const [templateId, setTemplateId] = useState(initialPaper?.settings.templateId ?? preferredTemplate?.id ?? "preset-homework");
-  const initialTemplate = initialTemplates.find((template) => template.id === templateId) ?? initialTemplates[0];
-  const [sections, setSections] = useState<PaperSection[]>(() => initialPaper?.settings.sections ?? sectionsFromTemplate(initialTemplate, initialQuestions));
+  const initialTemplate = templates.find((template) => template.id === templateId) ?? initialTemplates[0];
+  const [sections, setSections] = useState<PaperSection[]>(() => initialPaper?.settings.sections ?? sectionsFromTemplate(initialTemplate, paperSelection(initialQuestions, initialPartSelections)));
   const [title, setTitle] = useState(initialPaper?.title ?? `${stageLabel(paperStage)}${paperSubject}练习卷`);
-  const [subtitle, setSubtitle] = useState(initialPaper?.subtitle ?? "建议用时 90 分钟");
+  const [subtitle, setSubtitle] = useState(initialPaper?.subtitle ?? (initialTemplate.config.byTeachingTask ? "" : "建议用时 90 分钟"));
   const [showAnswers, setShowAnswers] = useState(initialPaper?.settings.showAnswers ?? false);
   const [notice, setNotice] = useState(initialPaper?.settings.notice ?? initialTemplate.config.notice);
   const [infoFields, setInfoFields] = useState(initialPaper?.settings.infoFields ?? initialTemplate.config.infoFields);
@@ -63,6 +71,8 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
   const [paperStyle, setPaperStyle] = useState<PaperStyleConfig>(() => initialPaper?.settings.style ?? paperStyleFromTemplate(initialTemplate));
   const [templateStudioOpen, setTemplateStudioOpen] = useState(false);
   const [studioTab, setStudioTab] = useState<"page" | "type" | "header" | "question" | "structure" | "latex">("page");
+  const [selectionById, setSelectionById] = useState<Record<string, string[]>>(initialPaper?.settings.partSelections ?? initialPartSelections ?? {});
+  const manualSections = useRef(new Set<string>());
   const [answerSpaces, setAnswerSpaces] = useState<Record<string, number>>(initialPaper?.settings.answerSpaces ?? {});
   const [assetLayouts, setAssetLayouts] = useState<Record<string, PaperAssetLayout>>(initialPaper?.settings.assetLayouts ?? {});
   const [paperId] = useState(() => initialPaper?.id ?? clientId());
@@ -76,13 +86,15 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
   const [templateMessage, setTemplateMessage] = useState("");
   const ids = useMemo(() => orderedIds(sections), [sections]);
   const selected = useMemo(() => ids.map((id) => questions.find((question) => question.id === id)).filter(Boolean) as QuestionWithSource[], [ids, questions]);
-  const settings: PaperSettings = useMemo(() => ({ templateId, subject: paperSubject, stage: paperStage, showAnswers, answerSpaces, assetLayouts, sections, notice, infoFields, compact, style: paperStyle }), [answerSpaces, assetLayouts, compact, infoFields, notice, paperStage, paperStyle, paperSubject, sections, showAnswers, templateId]);
+  const partSelections = useMemo(() => Object.fromEntries(Object.entries(selectionById).filter(([id, keys]) => ids.includes(id) && keys.length)), [ids, selectionById]);
+  const settings: PaperSettings = useMemo(() => ({ templateId, partSelections, subject: paperSubject, stage: paperStage, showAnswers, answerSpaces, assetLayouts, sections, notice, infoFields, compact, style: paperStyle }), [partSelections, answerSpaces, assetLayouts, compact, infoFields, notice, paperStage, paperStyle, paperSubject, sections, showAnswers, templateId]);
   const draftFingerprint = useMemo(() => JSON.stringify({ title, subtitle, ids, settings }), [ids, settings, subtitle, title]);
   const savedFingerprint = useRef<string | null>(initialPaper ? draftFingerprint : null);
   const currentFingerprint = useRef(draftFingerprint);
   const saveInFlight = useRef(false);
-  const distribution = teachingDistribution(selected);
-  const typeCount = new Set(selected.map((question) => question.type)).size;
+  const effective = useMemo(() => paperSelection(selected, partSelections), [selected, partSelections]);
+  const distribution = teachingDistribution(effective);
+  const typeCount = new Set(effective.map(question => question.type)).size;
 
   useEffect(() => {
     currentFingerprint.current = draftFingerprint;
@@ -119,11 +131,12 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
       setInfoFields(nextTemplate.config.infoFields);
       setCompact(nextTemplate.config.compact);
       setPaperStyle(paperStyleFromTemplate(nextTemplate));
-      setSections(sectionsFromTemplate(nextTemplate, selected));
+      manualSections.current.clear();
+      setSections(sectionsFromTemplate(nextTemplate, effective));
       setTitle(`${stageLabel(paperStage)}${paperSubject}练习卷`);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [initialPaper, paperStage, paperSubject, selected, templateId, templates]);
+  }, [initialPaper, paperStage, paperSubject, effective, templateId, templates]);
 
   useEffect(() => {
     if (!templateStudioOpen) return;
@@ -143,7 +156,27 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
     const template = templates.find((item) => item.id === id);
     if (!template) return;
     setTemplateId(id); setNotice(template.config.notice); setInfoFields(template.config.infoFields); setCompact(template.config.compact); setPaperStyle(paperStyleFromTemplate(template));
-    setSections(sectionsFromTemplate(template, selected));
+    manualSections.current.clear();
+    setSections(sectionsFromTemplate(template, effective));
+  }
+
+  function chooseParts(question: QuestionWithSource, keys: string[]) {
+    setSelectionById(values => ({ ...values, [question.id]: keys }));
+    const template = templates.find(item => item.id === templateId);
+    if (!template) return;
+    const changed = selectedParts(question, keys).question;
+    const manual = new Set(manualSections.current);
+    setSections(items => sectionsAfterPartChoice(items, effective, changed, group => sectionsFromTemplate(template, group), manual));
+  }
+
+  function removeQuestion(id: string) {
+    manualSections.current.delete(id);
+    setSelectionById(values => {
+      const next = { ...values };
+      delete next[id];
+      return next;
+    });
+    setSections(items => items.map(item => ({ ...item, questionIds: item.questionIds.filter(itemId => itemId !== id) })));
   }
 
   function move(sectionId: string, index: number, offset: number) {
@@ -158,6 +191,7 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
   }
 
   function moveToSection(questionId: string, targetId: string) {
+    manualSections.current.add(questionId);
     setSections((items) => items.map((section) => ({ ...section, questionIds: section.id === targetId ? [...section.questionIds.filter((id) => id !== questionId), questionId] : section.questionIds.filter((id) => id !== questionId) })));
   }
 
@@ -166,7 +200,22 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
     const candidates = inScope.filter((question) => !selectedSet.has(question.id)).slice(0, Math.max(0, 12 - ids.length));
     setSections((items) => {
       const next = items.map((item) => ({ ...item, questionIds: [...item.questionIds] }));
-      for (const question of candidates) (next.find((section) => section.acceptedTypes.includes(question.type)) ?? next.at(-1))?.questionIds.push(question.id);
+      const template = templates.find(t => t.id === templateId);
+      for (const group of materialGroups(candidates)) {
+        const key = materialGroupKey(group[0]);
+        const related = key && selected.find(q => materialGroupKey(q) === key);
+        const targetId = template && sectionsFromTemplate(template, group).find(s => s.questionIds.length)?.id;
+        const destination = (related && next.find(s => s.questionIds.includes(related.id))) ||
+          next.find(s => s.id === targetId) || next.find(s => group.every(q => s.acceptedTypes.includes(q.type))) || next.at(-1);
+        if (!destination) continue;
+        if (related) {
+          const members = selected.filter(q => destination.questionIds.includes(q.id) && materialGroupKey(q) === key);
+          const memberIds = new Set(members.map(q => q.id));
+          const position = destination.questionIds.findIndex(id => memberIds.has(id));
+          destination.questionIds = destination.questionIds.filter(id => !memberIds.has(id));
+          destination.questionIds.splice(position, 0, ...materialGroups([...members, ...group]).flat().map(q => q.id));
+        } else destination.questionIds.push(...group.map(q => q.id));
+      }
       return next;
     });
   }
@@ -217,7 +266,7 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
     if (!customName.trim()) { setTemplateMessage("请先填写模板名称"); return false; }
     const activeTemplate = templates.find((template) => template.id === templateId);
     const templateSections = sections.map((section) => ({ id: section.id, title: section.title, scoreDetail: section.scoreDetail, acceptedTypes: section.acceptedTypes, defaultScore: section.defaultScore, scoreSequence: section.scoreSequence }));
-    const response = await fetch("/api/paper-templates", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: activeTemplate?.isPreset === false ? activeTemplate.id : undefined, name: customName, subject: paperSubject, stage: paperStage, config: { notice, infoFields, compact, style: paperStyle, sections: templateSections } }) });
+    const response = await fetch("/api/paper-templates", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: activeTemplate?.isPreset === false ? activeTemplate.id : undefined, name: customName, subject: paperSubject, stage: paperStage, config: { byTeachingTask: activeTemplate?.config.byTeachingTask, notice, infoFields, compact, style: paperStyle, sections: templateSections } }) });
     const result = await response.json().catch(() => ({})) as { id?: string; error?: string; templates?: PaperTemplate[] };
     if (!response.ok) { setTemplateMessage(result.error ?? "模板保存失败"); return false; }
     if (result.templates) setTemplates(result.templates);
@@ -340,7 +389,7 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
                 </div>}
                 {studioTab === "latex" && <div className="template-studio-panel template-latex-panel"><div className="template-panel-heading"><strong>LaTeX 参数映射</strong><span>可视化参数自动转换为可移植的排版语义</span></div><div className="latex-heading"><Code2 size={16} /><span><strong>实时生成</strong><small>页面与字体参数同时驱动浏览器预览和 PDF 打印</small></span></div><pre>{paperStyleToLatex(paperStyle)}</pre><p>公式内容仍使用 LaTeX 语法，模板设置负责控制整张试卷的版面。</p></div>}
                 {studioTab === "structure" && <div className="template-studio-panel"><div className="template-panel-heading"><strong>大题结构</strong><span>定义标题、分值规则和题型归属</span></div><p className="template-panel-note">模板保存后可重复用于任何试卷。</p><div className="paper-section-editor">
-                  {sections.map((section) => <div key={section.id}><input aria-label="板块标题" value={section.title} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, title: event.target.value } : item))} /><input aria-label="板块分值说明" value={section.scoreDetail} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, scoreDetail: event.target.value } : item))} /><label>默认每题 <input type="number" min="0" max="100" value={section.defaultScore} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, defaultScore: Number(event.target.value) } : item))} /> 分</label></div>)}
+                  {sections.map((section) => <div key={section.id}><input aria-label="板块标题" value={section.title} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, title: event.target.value } : item))} /><input aria-label="板块分值说明" value={section.scoreDetail} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, scoreDetail: event.target.value } : item))} /><label>默认每题 <input type="number" min="0" max="100" step="0.5" value={section.defaultScore} onChange={(event) => setSections((items) => items.map((item) => item.id === section.id ? { ...item, defaultScore: Number(event.target.value) } : item))} /> 分</label></div>)}
                   <button type="button" className="text-button" onClick={() => setSections((items) => [...items, { id: clientId(), title: `${items.length + 1}、自定义板块`, scoreDetail: "请填写分值说明", acceptedTypes: ["single", "multiple", "fill", "answer"], defaultScore: 5, questionIds: [] }])}><Plus size={13} /> 添加板块</button>
                 </div></div>}
               </div>
@@ -355,18 +404,23 @@ export function PaperBuilder({ questions: initialPool, initialIds, templates: in
             setTitle(draftTitle); setSubtitle("建议用时 40 分钟");
           }} />}
           {draftNotice && <p role="status" className="draft-notice">{draftNotice}</p>}
-          {selected.length > 0 && <section className="paper-distribution" aria-label="试卷分布"><h3>试卷分布</h3>{Object.entries(distribution).map(([kind, values]) => <div key={kind}><strong>{{ types: "题型", knowledge: "知识点" }[kind]}</strong>{Object.keys(values).length ? Object.entries(values).filter(([, n]) => n > 0).map(([label, n]) => <div className="distribution-row" key={label}><span>{label}</span><meter min={0} max={selected.length} value={n} /><small>{n} 题</small></div>) : <p>尚未标注</p>}</div>)}</section>}
+          {selected.length > 0 && <section className="paper-distribution" aria-label="试卷分布"><h3>试卷分布</h3>{Object.entries(distribution).map(([kind, values]) => <div key={kind}><strong>{{ types: "题型", knowledge: "教学标签" }[kind]}</strong>{Object.keys(values).length ? Object.entries(values).filter(([, n]) => n > 0).map(([label, n]) => <div className="distribution-row" key={label}><span>{label}</span><meter min={0} max={selected.length} value={n} /><small>{n} 题</small></div>) : <p>尚未标注</p>}</div>)}</section>}
           <div className="paper-summary"><div><span>题目</span><strong>{selected.length}</strong></div><div><span>题型</span><strong>{typeCount}</strong></div><div><span>板块</span><strong>{sections.length}</strong></div></div>
           {selected.length > 0 && <div className="smart-fill"><ListPlus size={17} /><div><strong>按当前范围补齐</strong><p>只从 {stageLabel(paperStage)}{paperSubject}题库补题，默认补到 12 道。</p></div><button type="button" onClick={smartFill} disabled={ids.length >= 12 || ids.length >= inScope.length}>补齐</button></div>}
           {templateMessage && <p className="form-note">{templateMessage}</p>}{pdfError && <p className="form-error">{pdfError}</p>}{downloadNote && <p className="form-note">{downloadNote}</p>}
           <div className="paper-order-title"><span>题目与题图</span><b>可换板块、排序和调整题图</b></div>
           <div className="paper-order">
             {sections.flatMap((section) => section.questionIds.map((id, index) => {
-              const question = questions.find((item) => item.id === id); if (!question) return null; const questionNumber = ++rowNumber;
+              const original = questions.find(item => item.id === id);
+              const question = effective.find(item => item.id === id);
+              if (!original || !question) return null;
+              const questionNumber = ++rowNumber;
               const adjustable = question.type === "answer" || question.assets.some(asset => asset.role === "question");
               const open = openRowId === question.id;
-              return <div className="paper-order-item" key={question.id}><div className="paper-order-main"><GripVertical size={14} /><span>{questionNumber}</span><p><strong>{typeLabels[question.type]}</strong><small>{question.tags[0] || "未标注知识点"}</small>{adjustable && <button type="button" className="paper-adjust-toggle" aria-expanded={open} onClick={() => setOpenRowId(open ? "" : question.id)}>{open ? "收起调整" : "调整留白与题图"}</button>}</p><select aria-label={`第 ${questionNumber} 题板块`} value={section.id} onChange={(event) => moveToSection(question.id, event.target.value)}>{sections.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select><button type="button" onClick={() => move(section.id, index, -1)}><ArrowUp size={12} /></button><button type="button" onClick={() => move(section.id, index, 1)}><ArrowDown size={12} /></button><button type="button" onClick={() => setSections((items) => items.map((item) => ({ ...item, questionIds: item.questionIds.filter((itemId) => itemId !== question.id) })))}><Trash2 size={12} /></button></div>
-                {open && question.type === "answer" && <label className="paper-space-control"><span>最少留白</span><input aria-label={`第 ${index + 1} 题最少留白`} type="range" min="0" max="600" step="10" value={answerSpaces[question.id] ?? 0} onChange={(event) => setAnswerSpaces((items) => ({ ...items, [question.id]: Number(event.target.value) }))} /><i>{answerSpaces[question.id] ? `${answerSpaces[question.id]}px` : "自动 · 至少半页作答"}</i></label>}
+              return <div className="paper-order-item" key={question.id}><div className="paper-order-main"><GripVertical size={14} /><span>{questionNumber}</span><p><strong>{typeLabels[question.type]}</strong><small>{allQuestionTags(question)[0] || "未标注"}</small>{adjustable && <button type="button" className="paper-adjust-toggle" aria-expanded={open} onClick={() => setOpenRowId(open ? "" : question.id)}>{open ? "收起调整" : "调整留白与题图"}</button>}</p><select aria-label={`第 ${questionNumber} 题板块`} value={section.id} onChange={(event) => moveToSection(question.id, event.target.value)}>{sections.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select><button type="button" onClick={() => move(section.id, index, -1)}><ArrowUp size={12} /></button><button type="button" onClick={() => move(section.id, index, 1)}><ArrowDown size={12} /></button><button type="button" onClick={() => removeQuestion(question.id)}><Trash2 size={12} /></button></div>
+                {!!original.parts?.length && <PaperPartPicker question={original} number={questionNumber} selection={partSelections[id]}
+                  onChange={keys => chooseParts(original, keys)} />}
+                {open && question.type === "answer" && <label className="paper-space-control"><span>最少留白</span><input aria-label={`第 ${questionNumber} 题最少留白`} type="range" min="0" max="600" step="10" value={answerSpaces[question.id] ?? 0} onChange={(event) => setAnswerSpaces((items) => ({ ...items, [question.id]: Number(event.target.value) }))} /><i>{answerSpaces[question.id] ? `${answerSpaces[question.id]}px` : "自动 · 至少半页作答"}</i></label>}
                 {open && question.assets.filter((asset) => asset.role === "question").map((asset) => { const layout = assetLayouts[asset.id] ?? defaultAssetLayout(questionNumber); return <div className="paper-image-controls" key={asset.id}><span><ImageIcon size={12} /> {layout.caption}</span><label>缩放 <input type="range" min="40" max="200" value={layout.scale} onChange={(event) => patchAsset(asset.id, { scale: Number(event.target.value) }, questionNumber)} /><i>{layout.scale}%</i></label><label>水平 <input type="range" min="-240" max="240" value={layout.x} onChange={(event) => patchAsset(asset.id, { x: Number(event.target.value) }, questionNumber)} /></label><label>垂直 <input type="range" min="-160" max="160" value={layout.y} onChange={(event) => patchAsset(asset.id, { y: Number(event.target.value) }, questionNumber)} /></label><input aria-label="题图说明" value={layout.caption} onChange={(event) => patchAsset(asset.id, { caption: event.target.value }, questionNumber)} /><select value={layout.placement} onChange={(event) => patchAsset(asset.id, { placement: event.target.value as PaperAssetLayout["placement"] }, questionNumber)}><option value="after-stem">题干后</option><option value="before-answer">选项后</option></select></div>; })}
               </div>;
             }))}

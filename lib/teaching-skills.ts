@@ -11,7 +11,10 @@ import { callTextModel } from "./text-model";
 export async function resolveTeachingSkill(ownerId: string, subject: string, grade: string) {
   await ensureDatabase();
   let base: string;
-  try { subject = validateSkillScope(subject, grade).subject; base = builtInTeachingSkill(subject, grade); }
+  try {
+    ({ subject, grade } = validateSkillScope(subject, grade));
+    base = builtInTeachingSkill(subject, grade);
+  }
   catch { return { id: null, revision: null, content: "年级或学科未明确：只逐字转录原卷，不推测课程范围或补写答案。" }; }
   const skill = getSqlite().prepare(`SELECT ${skillColumns} FROM teaching_skills WHERE owner_id = ? AND subject = ? AND grade = ? AND active = 1`).get(ownerId, subject, grade) as TeachingSkill | undefined;
   return { id: skill?.id ?? null, revision: skill?.revision ?? null, content: composeTeachingSkill(base, skill?.content) };

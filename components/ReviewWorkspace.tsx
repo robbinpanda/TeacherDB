@@ -1,5 +1,7 @@
 "use client";
 import { splitSharedMaterial } from "../lib/shared-material";
+import { visibleMaterial } from "../lib/material-supplement";
+import { MaterialFigures } from "./review/MaterialFigures";
 import { clientId } from "../lib/client-compat";
 import { useUndoDelete } from "./UndoDelete";
 
@@ -34,9 +36,12 @@ import { remapAnalysisImages } from "../lib/analysis-images";
 import { AnalysisWithImages } from "./AnalysisWithImages";
 import { MathText } from "./MathText";
 import type { BoundingBox, Question, QuestionType, QuestionWithSource, ReviewDocument, ReviewPage } from "../lib/types";
+import { TeachingTagEditor } from "./review/TeachingTagEditor";
+import { isEvidenceTag, tagAllowed, tagEvidence } from "../lib/question-parts";
 import { typeLabels } from "../lib/question-labels";
-import { stageFromGrade } from "../lib/education-taxonomy";
+import { canonicalEducationSubject, stageFromGrade, subjects } from "../lib/education-taxonomy";
 import { answerImagesFromFile } from "../lib/client-answer-images";
+import { answerValues, mergeAnswerDraft, type AnswerConflict, type AnswerValues } from "../lib/answer-version";
 import type { TagCatalogEntry } from "../lib/tag-catalog";
 import { missingPositiveNumbers } from "../lib/document-integrity";
 import { isValidQuestionNumber } from "../lib/question-number-source";
@@ -51,6 +56,14 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
+type AnswerRetry = { files: File[]; index: number; importId?: string; firstRequestId: string; matched: string[]; warnings: string[] };
+type AnswerBatch = {
+  error?: string; importId?: string; retryable?: boolean;
+  matches?: Array<AnswerValues & { id: string }>;
+  questionUpdates?: Array<Pick<Question, "id" | "updatedAt" | "aiReview">>;
+  missingNumbers?: string[]; unknownNumbers?: string[]; lowConfidenceNumbers?: string[]; unmatchedNotes?: string[];
+};
+
 function CropPreview({ bbox, imageUrl }: { bbox: BoundingBox; imageUrl: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -62,11 +75,13 @@ function CropPreview({ bbox, imageUrl }: { bbox: BoundingBox; imageUrl: string }
       const sourceY = image.naturalHeight * bbox.y / 100;
       const sourceWidth = image.naturalWidth * bbox.width / 100;
       const sourceHeight = image.naturalHeight * bbox.height / 100;
-      canvas.width = 440;
-      canvas.height = Math.max(130, Math.round(440 * sourceHeight / sourceWidth));
+      const scale = Math.min(440 / sourceWidth, 660 / sourceHeight);
+      canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+      canvas.height = Math.max(1, Math.round(sourceHeight * scale));
       canvas.getContext("2d")?.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
     };
     image.src = imageUrl;
+    return () => { image.onload = null; };
   }, [bbox, imageUrl]);
   return <canvas ref={canvasRef} className="crop-preview-canvas" />;
 }
@@ -103,7 +118,7 @@ export function ReviewWorkspace({
   const [activeAssetId, setActiveAssetId] = useState("");
   const [newTag, setNewTag] = useState("");
   const [tagCatalog, setTagCatalog] = useState<TagCatalogEntry[]>([]);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(() => !!sourceDocument.subject && sourceDocument.subject !== "未设置学科" && !canonicalEducationSubject(sourceDocument.subject));
   const [documentMeta, setDocumentMeta] = useState({
     subject: sourceDocument.subject, grade: sourceDocument.grade, year: sourceDocument.year ? String(sourceDocument.year) : "",
     examType: sourceDocument.examType ?? "", region: sourceDocument.region ?? "", textbook: sourceDocument.textbook ?? "", school: sourceDocument.school ?? "",
@@ -111,6 +126,9 @@ export function ReviewWorkspace({
   const [detailMessage, setDetailMessage] = useState("");
   const [answerImporting, setAnswerImporting] = useState(false);
   const [answerImportMessage, setAnswerImportMessage] = useState("");
+  const [answerRetry, setAnswerRetry] = useState<AnswerRetry | null>(null);
+  const [answerConflict, setAnswerConflict] = useState<(AnswerConflict & { id: string; number: string }) | null>(null);
+  const answerBases = useRef(new Map<string, AnswerValues>());
   const answerInputRef = useRef<HTMLInputElement>(null);
   const analysisInputRef = useRef<HTMLTextAreaElement>(null);
   const [dirtyQuestionIds, setDirtyQuestionIds] = useState<Set<string>>(() => new Set());
@@ -119,7 +137,7 @@ export function ReviewWorkspace({
   const scrollUnlockTimerRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
   const dragRef = useRef<null | { mode: "move" | "resize"; page: number; x: number; y: number; box: BoundingBox }>(null);
-  const reviewBusy = saving || Boolean(bulkAction);
+  const reviewBusy = saving || Boolean(bulkAction) || answerImporting;
   const active = questions.find((question) => question.id === activeId) ?? questions[0];
   const activeAsset = boxMode === "asset"
     ? active?.assets.find((asset) => asset.id === activeAssetId)
@@ -217,6 +235,7 @@ export function ReviewWorkspace({
       setSaveError(result.error ?? "手动补题失败");
       return;
     }
+    answerBases.current.set(result.question.id, answerValues(result.question));
     setQuestions((items) => [...items, result.question!]);
     setActiveId(result.question.id);
     setCurrentPage(result.question.page);
@@ -443,6 +462,27 @@ export function ReviewWorkspace({
     }
   }
 
+  function originalAnswer(questionId: string) {
+    const previous = answerBases.current.get(questionId) ?? initialQuestions.find(q => q.id === questionId);
+    return previous && answerValues(previous);
+  }
+
+  function resolveAnswerConflict(useCurrent: boolean) {
+    if (!answerConflict || reviewBusy) return;
+    const { id, current } = answerConflict;
+    const base = originalAnswer(id);
+    setQuestions(items => items.map(q => {
+      if (q.id !== id) return q;
+      const { values, conflicts } = mergeAnswerDraft(q, current, base);
+      if (useCurrent) for (const field of conflicts) values[field] = current[field];
+      return { ...q, ...values, updatedAt: current.updatedAt, aiReview: q.aiReview && { ...q.aiReview, status: "stale" } };
+    }));
+    answerBases.current.set(id, answerValues(current));
+    setAnswerConflict(null);
+    setSaveError("");
+    setSaved(false);
+  }
+
   async function persistQuestionDraft(question: QuestionWithSource, status: Question["status"] = question.status) {
     const draft = {
       ...question,
@@ -452,11 +492,25 @@ export function ReviewWorkspace({
     const response = await fetch("/api/questions/" + encodeURIComponent(question.id), {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(draft),
+      body: JSON.stringify({ ...draft, answerBase: originalAnswer(question.id) }),
     });
-    const result = await response.json().catch(() => ({})) as { error?: string; question?: QuestionWithSource };
+    const result = await response.json().catch(() => ({})) as { error?: string; question?: QuestionWithSource; answerConflict?: AnswerConflict };
+    if (result.answerConflict) setAnswerConflict({ ...result.answerConflict, id: question.id, number: question.number });
     if (!response.ok) throw new Error(`第 ${question.number} 题保存失败：${result.error ?? "请稍后重试"}`);
+    answerBases.current.set(question.id, answerValues(result.question ?? draft));
+    setAnswerConflict(previous => previous?.id === question.id ? null : previous);
     return result.question ?? draft;
+  }
+
+  async function persistBeforeBatch() {
+    await persistDirtyQuestionDrafts({
+      questions, dirtyQuestionIds,
+      persist: async question => {
+        const savedQuestion = await persistQuestionDraft(question);
+        setQuestions(items => items.map(item => item.id === question.id ? savedQuestion : item));
+        clearPersistedDraftFlags([question.id]);
+      },
+    });
   }
 
   function clearPersistedDraftFlags(questionIds: string[]) {
@@ -465,7 +519,7 @@ export function ReviewWorkspace({
   }
 
   async function saveQuestion(approve = false) {
-    if (saving || bulkAction) return;
+    if (reviewBusy) return;
     if (approve && !documentReadyForReview) { setSaveError(integrityMessage); return; }
     setSaving(true);
     setSaved(false);
@@ -484,7 +538,7 @@ export function ReviewWorkspace({
   }
 
   async function retryAiReview() {
-    if (saving || bulkAction) return;
+    if (reviewBusy) return;
     setSaving(true); setSaveError("");
     try {
       const savedQuestion = dirtyQuestionIds.has(active.id) ? await persistQuestionDraft(active) : active;
@@ -505,7 +559,7 @@ export function ReviewWorkspace({
   }
 
   function selectQuestion(question: QuestionWithSource, targetPage = question.page) {
-    if (saving || bulkAction) return;
+    if (reviewBusy) return;
     setSaved(false);
     setCorrectionsOpen(false);
     setEditingContent(null);
@@ -540,12 +594,7 @@ export function ReviewWorkspace({
     try {
       if (dirtyQuestionIds.size) {
         setBulkNotice(`正在先保存 ${dirtyQuestionIds.size} 道已修改题目的框选与内容…`);
-        const persistedIds = await persistDirtyQuestionDrafts({
-          questions,
-          dirtyQuestionIds,
-          persist: async (question) => { await persistQuestionDraft(question); },
-        });
-        clearPersistedDraftFlags(persistedIds);
+        await persistBeforeBatch();
       }
       const response = await fetch(`/api/documents/${sourceDocument.id}/questions/bulk`, {
         method: "POST",
@@ -574,7 +623,10 @@ export function ReviewWorkspace({
   async function addTag() {
     const tag = newTag.trim();
     if (!tag) return;
-    if (!tagCatalog.some((item) => item.name === tag)) {
+    if (isEvidenceTag(tag) && !tagAllowed(tag, new Set(), tagEvidence(active), true)) {
+      setSaveError("请核对原文词汇、词组或文内频次"); return;
+    }
+    if (!isEvidenceTag(tag) && !tagCatalog.some((item) => item.name === tag)) {
       const response = await fetch("/api/tag-catalog", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subject: documentMeta.subject, stage: stageFromGrade(documentMeta.grade), name: tag }) });
       const result = await response.json().catch(() => ({})) as { tags?: TagCatalogEntry[]; error?: string };
       if (!response.ok) { setSaveError(result.error ?? "标签加入目录失败"); return; }
@@ -596,38 +648,74 @@ export function ReviewWorkspace({
     setDetailMessage(response.ok ? "试卷详情已保存" : result.error ?? "保存失败");
   }
 
-  async function importAnswers(files: FileList | null) {
-    if (!files?.length) return;
+  async function importAnswers(files: FileList | File[] | null, resume?: AnswerRetry) {
+    if (reviewBusy || !files?.length) return;
+    const queue = Array.from(files);
+    const matchedIds = new Set(resume?.matched);
+    const warningParts = [...(resume?.warnings ?? [])];
+    let index = resume?.index ?? 0, importId = resume?.importId;
+    let firstRequestId = resume?.firstRequestId ?? clientId();
+    let retryable = true;
+    setAnswerRetry(null);
     setAnswerImporting(true); setAnswerImportMessage("正在准备答案页…");
     try {
-      let totalMatches = 0;
+      if (dirtyQuestionIds.size) {
+        setAnswerImportMessage("正在先保存已修改的题目…");
+        await persistBeforeBatch();
+      }
       let lastMissing: string[] = [];
-      const warningParts: string[] = [];
-      for (const file of Array.from(files)) {
+      while (queue.length) {
+        const file = queue[0];
         const images = await answerImagesFromFile(file);
-        let importId: string | undefined;
-        for (let index = 0; index < images.length; index += 4) {
-          const batch = images.slice(index, index + 4).map((dataUrl, offset) => ({ page: index + offset + 1, dataUrl }));
-          setAnswerImportMessage(`正在匹配 ${file.name}：${Math.min(index + 4, images.length)} / ${images.length} 页…`);
-          const response = await fetch(`/api/documents/${sourceDocument.id}/answers`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceName: file.name, images: batch, importId, final: index + 4 >= images.length }) });
-          const result = await response.json().catch(() => ({})) as { error?: string; importId?: string; matches?: Array<{ id: string; answer: string; analysis: string }>; missingNumbers?: string[]; unknownNumbers?: string[]; lowConfidenceNumbers?: string[]; unmatchedNotes?: string[] };
-          if (!response.ok) throw new Error(result.error ?? "答案匹配失败");
-          importId = result.importId;
-          totalMatches += result.matches?.length ?? 0;
+        if (!images.length) throw new Error("答案文件没有可用页面");
+        for (; index < images.length; index += 5) {
+          // Include the previous page for a continuation, with original page numbers.
+          const start = Math.max(0, index - 1);
+          const batch = images.slice(start, index + 5).map((dataUrl, offset) => ({ page: start + offset + 1, dataUrl }));
+          setAnswerImportMessage(`正在匹配 ${file.name}：${Math.min(index + 5, images.length)} / ${images.length} 页…`);
+          const response = await fetch(`/api/documents/${sourceDocument.id}/answers`, { method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sourceName: file.name, images: batch, importId, firstRequestId: importId ? undefined : firstRequestId,
+              pageCount: images.length, final: index + 5 >= images.length }) });
+          const result = await response.json().catch(() => ({})) as AnswerBatch;
+          importId = result.importId ?? importId;
+          if (!response.ok) {
+            retryable = result.retryable ?? response.status >= 500;
+            throw new Error(result.error ?? "答案匹配失败");
+          }
+          if (!result.importId || !Array.isArray(result.matches)) throw new Error("未收到完整的答案匹配结果");
+          for (const match of result.matches ?? []) matchedIds.add(match.id);
           lastMissing = result.missingNumbers ?? lastMissing;
           if (result.unknownNumbers?.length) warningParts.push(`未找到题号 ${result.unknownNumbers.join("、")}`);
           if (result.lowConfidenceNumbers?.length) warningParts.push(`题号 ${result.lowConfidenceNumbers.join("、")} 尚未匹配，请核对`);
           if (result.unmatchedNotes?.length) warningParts.push(...result.unmatchedNotes);
-          if (result.matches?.length) setQuestions((items) => items.map((question) => {
-            const update = result.matches?.find((match) => match.id === question.id);
-            return update ? { ...question, answer: update.answer || question.answer, analysis: update.analysis || question.analysis } : question;
-          }));
+          if (result.matches.length) {
+            const changes = new Map(result.matches.map(match => [match.id, {
+              base: originalAnswer(match.id), values: answerValues(match),
+              version: result.questionUpdates?.find(update => update.id === match.id),
+            }]));
+            for (const [id, change] of changes) answerBases.current.set(id, change.values);
+            setQuestions(items => items.map(question => {
+              const change = changes.get(question.id);
+              if (!change) return question;
+              const { values } = mergeAnswerDraft(question, change.values, change.base);
+              return { ...question, ...values, ...change.version };
+            }));
+          }
         }
+        queue.shift();
+        index = 0;
+        importId = undefined;
+        if (queue.length) firstRequestId = clientId();
       }
-      const missingText = lastMissing.length ? `；仍缺答案：${lastMissing.slice(0, 18).join("、")}${lastMissing.length > 18 ? "…" : ""}` : "；全部已匹配";
-      const warningText = warningParts.length ? `；提示：${warningParts.slice(0, 3).join("；")}` : "";
-      setAnswerImportMessage(`已匹配 ${totalMatches} 条答案${missingText}${warningText}`);
-    } catch (error) { setAnswerImportMessage(error instanceof Error ? error.message : "答案导入失败"); }
+      const missingText = lastMissing.length ? `；仍缺答案：${lastMissing.slice(0, 18).join("、")}${lastMissing.length > 18 ? "…" : ""}` : "；已入库题目均有答案";
+      const warningText = warningParts.length ? `；提示：${[...new Set(warningParts)].join("；")}` : "";
+      setAnswerImportMessage(`已匹配 ${matchedIds.size} 条答案${missingText}${warningText}`);
+    } catch (error) {
+      if (retryable && queue.length) setAnswerRetry({ files: queue, index, importId, firstRequestId, matched: [...matchedIds], warnings: warningParts });
+      const progress = matchedIds.size ? `已保存 ${matchedIds.size} 道题的匹配结果。` : "";
+      const at = queue.length ? `${queue[0].name} 第 ${Math.max(1, index)} 页起` : "";
+      setAnswerImportMessage(`${progress}${at}导入失败，${error instanceof Error ? error.message : "请核对后重试"}`);
+    }
     finally { setAnswerImporting(false); if (answerInputRef.current) answerInputRef.current.value = ""; }
   }
 
@@ -645,11 +733,11 @@ export function ReviewWorkspace({
           <input ref={answerInputRef} hidden type="file" multiple accept="application/pdf,image/*" onChange={(event) => void importAnswers(event.target.files)} />
           {newResultsAvailable && <button className="btn btn-small" type="button" title="加载刚完成的识别结果" onClick={() => window.location.reload()}><RefreshCw size={14} /> 刷新结果</button>}
           {incompletePages.length > 0 && <button className="btn btn-small" type="button" disabled={retrying} onClick={() => void retryExtraction()}><RefreshCw size={14} /> {retrying ? "识别中…" : failedPages.length ? "重试整卷" : "继续整卷识别"}</button>}
-          <button className="btn btn-small" type="button" title={documentReadyForReview ? "入库已通过检查的题目" : integrityMessage} disabled={saving || Boolean(bulkAction) || !documentReadyForReview} onClick={() => void runBulkAction("approve_without_review")}><Check size={14} /> {bulkAction === "approve" ? "入库中…" : "自动入库"}</button>
+          <button className="btn btn-small" type="button" title={documentReadyForReview ? "入库已通过检查的题目" : integrityMessage} disabled={reviewBusy || !documentReadyForReview} onClick={() => void runBulkAction("approve_without_review")}><Check size={14} /> {bulkAction === "approve" ? "入库中…" : "自动入库"}</button>
           <details className="review-more-menu">
             <summary className="btn btn-small"><MoreHorizontal size={15} /> 更多</summary>
             <div>
-              <button type="button" disabled={answerImporting || approvedCount === 0} title={approvedCount === 0 ? "请先审核入库题目" : ""} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); answerInputRef.current?.click(); }}><FileUp size={14} /><span><strong>{answerImporting ? "答案匹配中…" : "导入答案"}</strong><small>从答案 PDF 或图片匹配已入库题目</small></span></button>
+              <button type="button" disabled={reviewBusy || approvedCount === 0} title={approvedCount === 0 ? "请先审核入库题目" : ""} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); answerInputRef.current?.click(); }}><FileUp size={14} /><span><strong>{answerImporting ? "答案匹配中…" : "导入答案"}</strong><small>先保存草稿，再匹配已入库题目</small></span></button>
               <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setDetailsOpen((value) => !value); }}><Info size={14} /><span><strong>试卷详情</strong><small>修改学科、年级、年份和来源信息</small></span></button>
               <button className="danger" type="button" disabled={reviewBusy} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); void runBulkAction("remove_all_from_bank"); }}><Trash2 size={14} /><span><strong>{bulkAction === "remove" ? "正在移出…" : "全部移出题库"}</strong><small>保留识别内容，可稍后重新入库</small></span></button>
             </div>
@@ -657,9 +745,20 @@ export function ReviewWorkspace({
         </div>
       </header>
 
-      {(detailsOpen || answerImportMessage || bulkNotice) && <div className="review-notice-panel no-print">
-        {detailsOpen && <div className="document-detail-editor"><label>学科<input value={documentMeta.subject} onChange={(event) => setDocumentMeta({ ...documentMeta, subject: event.target.value })} /></label><label>年级<input value={documentMeta.grade} onChange={(event) => setDocumentMeta({ ...documentMeta, grade: event.target.value })} /></label><label>年份<input type="number" value={documentMeta.year} onChange={(event) => setDocumentMeta({ ...documentMeta, year: event.target.value })} /></label><label>考试类型<input placeholder="如：中考 / 二模" value={documentMeta.examType} onChange={(event) => setDocumentMeta({ ...documentMeta, examType: event.target.value })} /></label><label>地区<input value={documentMeta.region} onChange={(event) => setDocumentMeta({ ...documentMeta, region: event.target.value })} /></label><label>教材版本<input placeholder="如：人教版 / 北师大版" value={documentMeta.textbook} onChange={(event) => setDocumentMeta({ ...documentMeta, textbook: event.target.value })} /></label><label>学校<input value={documentMeta.school} onChange={(event) => setDocumentMeta({ ...documentMeta, school: event.target.value })} /></label><button type="button" className="btn btn-primary btn-small" onClick={() => void saveDocumentDetails()}>保存详情</button>{detailMessage && <span>{detailMessage}</span>}</div>}
+      {(detailsOpen || answerImportMessage || answerConflict || bulkNotice) && <div className="review-notice-panel no-print">
+        {detailsOpen && <div className="document-detail-editor"><datalist id="review-subjects">{subjects.map(subject => <option key={subject} value={subject} />)}</datalist><label>学科<input list="review-subjects" value={documentMeta.subject} onChange={(event) => setDocumentMeta({ ...documentMeta, subject: event.target.value })} /></label><label>年级<input value={documentMeta.grade} onChange={(event) => setDocumentMeta({ ...documentMeta, grade: event.target.value })} /></label><label>年份<input type="number" value={documentMeta.year} onChange={(event) => setDocumentMeta({ ...documentMeta, year: event.target.value })} /></label><label>考试类型<input placeholder="如：中考 / 二模" value={documentMeta.examType} onChange={(event) => setDocumentMeta({ ...documentMeta, examType: event.target.value })} /></label><label>地区<input value={documentMeta.region} onChange={(event) => setDocumentMeta({ ...documentMeta, region: event.target.value })} /></label><label>教材版本<input placeholder="如：人教版 / 北师大版" value={documentMeta.textbook} onChange={(event) => setDocumentMeta({ ...documentMeta, textbook: event.target.value })} /></label><label>学校<input value={documentMeta.school} onChange={(event) => setDocumentMeta({ ...documentMeta, school: event.target.value })} /></label><button type="button" className="btn btn-primary btn-small" onClick={() => void saveDocumentDetails()}>保存详情</button>{detailMessage && <span>{detailMessage}</span>}</div>}
         {answerImportMessage && <p className={/失败|超过|无效/.test(answerImportMessage) ? "form-error" : "form-note"}>{answerImportMessage}</p>}
+        {answerRetry && <button className="btn btn-small" type="button" disabled={reviewBusy || Boolean(answerConflict)}
+          onClick={() => void importAnswers(answerRetry.files, answerRetry)}>重试未完成批次</button>}
+        {answerConflict && <div role="alert">
+          <strong>第 {answerConflict.number} 题的答案或解析已有新版本，请选择冲突内容后再保存。其他修改保留在草稿中。</strong>
+          {answerConflict.fields.map(field => <details key={field}><summary>对照{field === "answer" ? "答案" : "解析"}</summary>
+            <b>已保存</b><MathText text={answerConflict.current[field] || "空白"} />
+            <b>本地草稿</b><MathText text={questions.find(q => q.id === answerConflict.id)?.[field] || "空白"} />
+          </details>)}
+          <button type="button" className="btn btn-small" disabled={reviewBusy} onClick={() => resolveAnswerConflict(true)}>采用已保存内容</button>
+          <button type="button" className="btn btn-small" disabled={reviewBusy} onClick={() => resolveAnswerConflict(false)}>保留本地草稿</button>
+        </div>}
         {bulkNotice && <p className="form-note">{bulkNotice}</p>}
       </div>}
       {!documentReadyForReview && <div className="review-integrity-alert no-print"><AlertTriangle size={16} /><div><strong>完整性检查未通过，审核已暂停</strong><p>{integrityMessage}</p></div>{missingSourcePageCount > 0 && (processorAvailable ? <button type="button" className="btn btn-small" disabled={retrying} onClick={() => void preparePages()}>重新生成分页图</button> : <Link href="/" className="btn btn-small">重新上传补齐</Link>)}</div>}
@@ -737,7 +836,7 @@ export function ReviewWorkspace({
 
         <aside className="editor-panel no-print" aria-label="题目审核面板">
           <div className="editor-scroll" ref={editorScrollRef}>
-          <fieldset className="editor-fields" disabled={saving || Boolean(bulkAction)}>
+          <fieldset className="editor-fields" disabled={reviewBusy}>
           <div className="editor-head">
             <div className="editor-title"><h2>审核第 {active.number} 题</h2></div>
             <div className="model-assessment" title="请核对题目后入库">
@@ -748,7 +847,7 @@ export function ReviewWorkspace({
 
           {active.aiReview && active.aiReview.status !== "passed" && <section className="review-editor-section" aria-label="检查结果">
             <p>{active.aiReview.status === "issues" ? `请核查本题保存的文字和配图${active.aiReview.categories?.length ? `：${active.aiReview.categories.join("、")}` : "，发现可能存在问题"}。` : active.aiReview.error ?? aiReviewLabel(active.aiReview)}</p>
-            {active.status !== "approved" && <button type="button" className="btn btn-small" disabled={saving || !documentReadyForReview} onClick={() => void retryAiReview()}>重新检查</button>}
+            {active.status !== "approved" && <button type="button" className="btn btn-small" disabled={reviewBusy || !documentReadyForReview} onClick={() => void retryAiReview()}>重新检查</button>}
           </section>}
 
           <div className="two-fields">
@@ -764,7 +863,7 @@ export function ReviewWorkspace({
 
           <section className="review-extraction" aria-label="题目内容">
             <h3><Sparkles size={14} /> 题目内容</h3>
-          <ReviewContentField disabled={reviewBusy} label="题干" editing={editingContent === "stem"} onEdit={() => setEditingContent("stem")} onDone={() => setEditingContent(null)} preview={shared ? <><div><small>共用材料 · 原卷第 {shared.firstNumber} 题起</small><MathText text={shared.text} /></div><div><small>本题</small><MathText text={shared.child} /></div></> : <MathText text={active.stem || "暂无题干，点击补充"} />}>
+          <ReviewContentField disabled={reviewBusy} label="题干" editing={editingContent === "stem"} onEdit={() => setEditingContent("stem")} onDone={() => setEditingContent(null)} preview={shared ? <><div><small>共用材料 · 卷内第 {shared.firstNumber} 题起</small><MathText text={visibleMaterial(shared.text)} /></div><div><small>本题</small><MathText text={shared.child} /></div></> : <MathText text={active.stem || "暂无题干，点击补充"} />}>
             <textarea aria-label="题干 LaTeX" rows={6} value={active.stem} onChange={(event) => patchActive({ stem: event.target.value })} />
           </ReviewContentField>
           {["single", "multiple"].includes(active.type) && <ReviewContentField disabled={reviewBusy} label="选项" editing={editingContent === "options"} onEdit={() => setEditingContent("options")} onDone={() => setEditingContent(null)} preview={<div className="review-option-preview">{(active.options ?? []).map(option => <div key={option.key}><b>{option.key}.</b><MathText text={option.content || "待补充"} /></div>)}</div>}>
@@ -788,6 +887,12 @@ export function ReviewWorkspace({
             patchActive({ analysis: active.analysis.slice(0, start) + `\n[[image:${index + 1}]]\n` + active.analysis.slice(end) });
           }}>插入答案图 {index + 1}</button>)}</div>
           </ReviewContentField>
+          {shared && <MaterialFigures key={active.id} active={active} questions={questions} pages={pageStates}
+            preview={(bbox, imageUrl) => <CropPreview bbox={bbox} imageUrl={imageUrl} />}
+            onChange={assets => {
+              if (activeAsset && !assets.some(a => a.id === activeAsset.id)) { setActiveAssetId(""); setBoxMode("region"); }
+              patchActive({ assets });
+            }} />}
           {active.assets.length > 0 && <section className="question-asset-gallery" aria-label="本题图片">
             <div className="asset-gallery-title"><span><ImageIcon size={13} /> 本题图片</span><small>{active.assets.length} 张</small></div>
             {active.assets.length ? <div className="asset-gallery-grid">{active.assets.map((asset, index) => {
@@ -803,10 +908,11 @@ export function ReviewWorkspace({
           <fieldset className="review-editor-tools" disabled={reviewBusy}>
           <section className="review-knowledge-tags" aria-label="知识标签">
           <div className="tag-editor">
-            <div className="review-tags-heading"><span><Tag size={13} /> 知识标签</span><small>{active.tags.length} 个</small></div>
+            <div className="review-tags-heading"><span><Tag size={13} /> 教学标签 · {active.tags.length}</span>
+              <TeachingTagEditor key={active.id} question={active} catalog={tagCatalog} onChange={patchActive} language={documentMeta.subject === "英语" || documentMeta.subject === "第二外语"} /></div>
             <div className="tag-list">{active.tags.map((tag) => <button key={tag} type="button" onClick={() => patchActive({ tags: active.tags.filter((item) => item !== tag) })}>{tag}<X size={11} /></button>)}</div>
             <div className="tag-suggestions">{tagCatalog.filter((item) => !active.tags.includes(item.name)).slice(0, 12).map((item) => <button type="button" key={item.name} onClick={() => patchActive({ tags: [...active.tags, item.name] })}>{item.name}{!item.isPreset && <i>自定义</i>}</button>)}</div>
-            <div className="tag-input"><input list="controlled-tags" aria-label="添加知识标签" placeholder="选择或输入知识标签" value={newTag} onChange={(event) => setNewTag(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void addTag(); } }} /><datalist id="controlled-tags">{tagCatalog.map((item) => <option key={item.name} value={item.name} />)}</datalist><button type="button" aria-label="添加知识标签" onClick={() => void addTag()}><Plus size={14} /></button></div>
+            <div className="tag-input"><input list="controlled-tags" aria-label="添加知识标签" placeholder="输入教学标签或自定义词条" value={newTag} onChange={(event) => setNewTag(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void addTag(); } }} /><datalist id="controlled-tags">{tagCatalog.map((item) => <option key={item.name} value={item.name} />)}</datalist><button type="button" aria-label="添加知识标签" onClick={() => void addTag()}><Plus size={14} /></button></div>
           </div>
 
           </section>
@@ -871,8 +977,8 @@ export function ReviewWorkspace({
             {saveError && <p className="form-error" role="alert">{saveError}</p>}
             <div className="review-save-state" role="status">{saving ? "正在保存…" : saved === "approved" ? "已保存，审核通过" : saved === "draft" ? "修改已保存" : dirtyQuestionIds.has(active.id) ? "有未保存修改" : active.status === "approved" ? "本题已入库" : "校对后确认入库"}{Boolean(active.missingImages?.length) && <button type="button" onClick={() => { setCorrectionsOpen(true); window.requestAnimationFrame(() => document.getElementById("review-image-corrections")?.scrollIntoView({ block: "nearest" })); }}>待补图 {active.missingImages!.length} 处</button>}</div>
             <div className="review-save-actions">
-              <button type="button" className="btn" disabled={saving || Boolean(bulkAction)} onClick={() => void saveQuestion()}>保存修改</button>
-              <button type="button" className="btn btn-primary" disabled={saving || Boolean(bulkAction) || !documentReadyForReview} title={documentReadyForReview ? "保存修改并审核入库" : integrityMessage} onClick={() => void saveQuestion(true)}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />} 确认入库</button>
+              <button type="button" className="btn" disabled={reviewBusy} onClick={() => void saveQuestion()}>保存修改</button>
+              <button type="button" className="btn btn-primary" disabled={reviewBusy || !documentReadyForReview} title={documentReadyForReview ? "保存修改并审核入库" : integrityMessage} onClick={() => void saveQuestion(true)}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />} 确认入库</button>
             </div>
             <div className="review-question-switch">
               <button type="button" disabled={saving || Boolean(bulkAction) || questions[0]?.id === active.id} onClick={() => selectQuestion(questions[questions.findIndex(q => q.id === active.id) - 1])}><ChevronLeft size={14} /> 上一题</button>

@@ -40,7 +40,7 @@ export async function POST(request: Request, context: { params: Promise<{ questi
       const bytes = await getFile(page.storageKey);
       totalBytes += bytes.length;
       if (totalBytes > 120 * 1024 * 1024) throw new Error("原卷图片超过复核大小限制");
-      const found = await detectAssetCandidates(bytes);
+      const found = await detectAssetCandidates(bytes, { subject: question.subject ?? undefined });
       const pageCandidates = found.candidates.map((c) => ({ ...c, id: `p${page.page}-${c.id}` }));
       const existingCandidates = existingAssets.flatMap((asset, index) => asset.page !== page.page ? [] : [{
         id: `existing:${asset.id}`, displayLabel: `E${index + 1}`, x: asset.bbox.x / 100 * found.width,

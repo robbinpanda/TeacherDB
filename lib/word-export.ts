@@ -10,9 +10,13 @@
  */
 import {
   AlignmentType, BorderStyle, Document, Footer, ImageRun, ImportedXmlComponent, Packer, PageNumber, PageOrientation,
-  Paragraph, SectionType, Tab, TabStopType, TextRun, type ISectionOptions, type ParagraphChild,
+  Paragraph, SectionType, Tab, Table, TableBorders, TableCell, TableLayoutType, TableRow, TabStopType, TextRun, WidthType,
+  type ISectionOptions, type ParagraphChild,
 } from "docx";
-import { splitSharedMaterial } from "./shared-material.ts";
+import { materialDisplay, paperFigureCaption, sectionQuestionAssets } from "./material-groups.ts";
+import { planPaperFigures, type PaperFigure } from "./paper-figures.ts";
+import { selectedParts } from "./question-parts.ts";
+import { paperSectionTitle } from "./subject-papers.ts";
 import { analysisImageParts } from "./analysis-images.ts";
 import { repairDisplayText, scanMathText, splitMathBlanks, splitOutsideBlanks, unescapeTextLiterals, wrapBareLatex } from "./math-format.ts";
 import { questionStemHasAnswerBlank, scoreForQuestion, type PaperSettings, type PaperStyleConfig } from "./paper-templates.ts";
@@ -177,7 +181,7 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
   const lineSpacing = Math.round(240 * Math.min(2.2, Math.max(1, style.lineHeight * 0.85)));
   const alignment = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT } as const;
 
-  const questionMap = new Map(input.questions.map(question => [question.id, question]));
+  const questionMap = new Map(input.questions.map(question => [question.id, selectedParts(question, settings.partSelections?.[question.id]).question]));
   const unconvertedFormulas: string[] = [];
   const missingImages: string[] = [];
   let formulas = 0;
@@ -223,17 +227,31 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
     })));
   }
 
-  const body: Paragraph[] = [];
-  const figure = (asset: QuestionAsset, number: string, answer: boolean, layoutNumber: number) => {
+  const body: (Paragraph | Table)[] = [];
+  const pictureRow = (cells: Paragraph[][]) => {
+    const size = Math.floor(textWidthTwips / cells.length);
+    body.push(new Table({
+      layout: TableLayoutType.FIXED, borders: TableBorders.NONE, width: { size: textWidthTwips, type: WidthType.DXA },
+      columnWidths: cells.map(() => size), margins: { top: 25, bottom: 25, left: 70, right: 70 },
+      rows: [new TableRow({ cantSplit: true, children: cells.map(children =>
+        new TableCell({ width: { size, type: WidthType.DXA }, children })) })],
+    }));
+  };
+  const figure = (asset: QuestionAsset, number: string, answer: boolean, item?: PaperFigure, columns = 1, option = false) => {
     const image = input.images.get(asset.id);
     if (!image) { if (!missingImages.includes(number)) missingImages.push(number); return null; }
     const layout = settings.assetLayouts[asset.id];
-    const size = imageSize(image, layout?.scale ?? 100, textWidthPx * (answer ? 0.8 : 0.6), 360);
-    const description = answer ? asset.label || `第 ${layoutNumber} 题答案图` : layout?.caption || `第 ${layoutNumber} 题的图片`;
+    const size = imageSize(image, layout?.scale ?? 100,
+      item?.compact ? textWidthPx / columns - 14 : textWidthPx * (answer ? 0.8 : 0.6), item?.compact ? 145 : 360);
+    const description = item?.caption ?? paperFigureCaption(answer ? asset.label : layout?.caption, number, answer);
     return new Paragraph({
-      alignment: answer ? AlignmentType.LEFT : AlignmentType.RIGHT,
+      alignment: answer || option ? AlignmentType.LEFT : item?.compact ? AlignmentType.CENTER : AlignmentType.RIGHT,
       keepLines: true,
-      children: [new ImageRun({ type: image.type, data: image.data, transformation: size, altText: { name: description, description, title: description } })],
+      spacing: item?.compact ? { line: 240, lineRule: "auto", before: 0, after: 40 } : undefined,
+      children: [
+        new ImageRun({ type: image.type, data: image.data, transformation: size, altText: { name: description, description, title: description } }),
+        ...(!answer && !option ? [new TextRun({ text: description, size: 16, color: "555555", break: 1 })] : []),
+      ],
     });
   };
   const richParagraphs = (text: string, report: Report, options: { prefix?: ParagraphChild[]; suffix?: ParagraphChild[]; keepNext?: boolean } = {}) => {
@@ -254,19 +272,20 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
   };
 
   let globalIndex = 0;
+  let visibleSectionIndex = 0;
   for (const section of settings.sections) {
     const sectionQuestions = section.questionIds.map(id => questionMap.get(id)).filter(Boolean) as QuestionWithSource[];
     if (!sectionQuestions.length) continue;
+    const assets = sectionQuestionAssets(sectionQuestions, settings.assetLayouts, asset => input.images.has(asset.id));
     body.push(new Paragraph({
       keepNext: true,
       spacing: { before: body.length ? mm(style.sectionGap) : 0, after: mm(style.sectionHeadingGap) },
       border: style.sectionDivider === "single" ? { bottom: { style: BorderStyle.SINGLE, size: 4, color: "000000", space: 2 } } : undefined,
       children: [
-        new TextRun({ text: section.title, bold: style.sectionTitleWeight >= 700, size: halfPoints(style.sectionTitleSize) }),
+        new TextRun({ text: paperSectionTitle(section, settings, visibleSectionIndex++), bold: style.sectionTitleWeight >= 700, size: halfPoints(style.sectionTitleSize) }),
         ...(section.scoreDetail ? [new TextRun({ text: `\u2002${section.scoreDetail}`, size: halfPoints(style.bodySize) })] : []),
       ],
     }));
-    let previousGroup: { documentId: string; firstNumber: string; text: string } | null = null;
     sectionQuestions.forEach((question, sectionIndex) => {
       const questionNumber = ++globalIndex;
       const number = String(questionNumber);
@@ -274,26 +293,33 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
       const score = scoreForQuestion(section, sectionIndex);
       const start = body.length;
       const suffix: ParagraphChild[] = [];
-      const material = splitSharedMaterial(question.stem);
-      const documentId = question.source?.origin === "imported" ? undefined : question.source?.documentId;
-      if (material && (!documentId || previousGroup?.documentId !== documentId || previousGroup.firstNumber !== material.firstNumber || previousGroup.text !== material.text)) {
-        body.push(...richParagraphs(material.text, report));
-      }
-      previousGroup = material && documentId ? { documentId, firstNumber: material.firstNumber, text: material.text } : null;
-      const childStem = material?.child ?? question.stem;
+      const { passage, child: childStem } = materialDisplay(question, sectionQuestions[sectionIndex - 1]);
+      const questionAssets = assets[sectionIndex];
+      if (passage) body.push(...richParagraphs(passage, report));
       if (question.type === "fill" && !questionStemHasAnswerBlank(childStem)) suffix.push(new TextRun({ text: BLANK_TEXT, underline: {} }));
-      if (score > 0 && style.scoreStyle !== "hidden") suffix.push(new TextRun({ text: `（${score} 分）` }));
+      if (score > 0 && style.scoreStyle !== "hidden") suffix.push(new TextRun({ text: `（${score}\u00a0分）` }));
       body.push(...richParagraphs(childStem, report, {
         prefix: [new TextRun({ text: questionLabel(questionNumber, style.questionNumberStyle), size: halfPoints(style.questionNumberSize) })],
-        suffix, keepNext: Boolean(question.options?.length) || question.assets.some(asset => asset.role === "question"),
+        suffix, keepNext: Boolean(question.options?.length) || !!questionAssets.length,
       }));
 
-      const questionAssets = question.assets.filter(asset => asset.role === "question");
-      const before = questionAssets.filter(asset => (settings.assetLayouts[asset.id]?.placement ?? "after-stem") === "after-stem");
-      const after = questionAssets.filter(asset => settings.assetLayouts[asset.id]?.placement === "before-answer");
-      for (const asset of before) { const paragraph = figure(asset, number, false, questionNumber); if (paragraph) body.push(paragraph); }
-
-      if (question.options?.length) {
+      const figures = planPaperFigures(question, questionAssets, number, settings, asset => input.images.has(asset.id));
+      if (figures.missing && !missingImages.includes(number)) missingImages.push(number);
+      const standalone = (row: PaperFigure[]) => {
+        const pictures = row.map(item => figure(item.asset, number, false, item, row.length)!);
+        if (row.length > 1) pictureRow(pictures.map(p => [p]));
+        else body.push(...pictures);
+      };
+      figures.before.forEach(standalone);
+      if (figures.optionRows.length) {
+        for (const row of figures.optionRows) {
+          pictureRow(row.map(({ key, content, picture }) => {
+            const paragraphs = richParagraphs(content, report, { prefix: [new TextRun({ text: key + ". " })] });
+            if (picture) paragraphs.push(figure(picture.asset, number, false, picture, row.length, true)!);
+            return paragraphs;
+          }));
+        }
+      } else if (question.options?.length) {
         const options = question.options.map(option => ({ key: option.key, lines: richTextLines(option.content, report) }));
         const simple = options.every(option => option.lines.length <= 1 && !option.lines[0]?.display);
         const widest = Math.max(0, ...options.map(option => estimatedWidth(option.lines[0]?.inlines ?? []) + 2));
@@ -321,7 +347,7 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
           }
         }
       }
-      for (const asset of after) { const paragraph = figure(asset, number, false, questionNumber); if (paragraph) body.push(paragraph); }
+      figures.after.forEach(standalone);
 
       if (includeAnswers) {
         body.push(...richParagraphs(question.answer || "未录入", report, { prefix: [new TextRun({ text: "答案：", bold: true })] }));
@@ -331,7 +357,7 @@ export async function buildPaperDocx(input: WordExportInput): Promise<WordExport
         for (const part of analysisImageParts(question.analysis || "未录入", answerImages.length)) {
           if ("text" in part) { if (part.text.trim()) body.push(...richParagraphs(part.text, report, { prefix: label() })); continue; }
           if (!labelled) body.push(new Paragraph({ children: label() }));
-          const paragraph = figure(answerImages[part.image], number, true, questionNumber);
+          const paragraph = figure(answerImages[part.image], number, true);
           if (paragraph) body.push(paragraph);
         }
       } else if (question.type === "answer") {

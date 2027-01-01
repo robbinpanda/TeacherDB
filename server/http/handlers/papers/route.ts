@@ -1,3 +1,6 @@
+import { maxParts, selectedParts } from "../../../../lib/question-parts";
+import { selectedQuestionSources } from "../../../../lib/question-repository";
+import { canonicalEducationSubject } from "../../../../lib/education-taxonomy";
 import { requestEducationScope, documentScopeSql } from "../../../../lib/education-scope";
 import { getSqlite, sqliteTransaction } from "../../../../db";
 import { ensureDatabase } from "../../../../db/bootstrap";
@@ -43,7 +46,24 @@ export async function POST(request: Request) {
 
   if (existing) {
     const settings = JSON.parse(existing.settingsJson) as { subject?: string; stage?: string };
-    if (settings.subject !== scope.subject || settings.stage !== scope.stage) return Response.json({ error: "请切换到试卷所属学科和学段后保存" }, { status: 409 });
+    if (canonicalEducationSubject(settings.subject) !== scope.subject || settings.stage !== scope.stage) return Response.json({ error: "请切换到试卷所属学科和学段后保存" }, { status: 409 });
+  }
+  const selections = payload.settings?.partSelections;
+  if (selections !== undefined) {
+    if (!selections || typeof selections !== "object" || Array.isArray(selections)) {
+      return Response.json({ error: "小问选择格式无效" }, { status: 400 });
+    }
+    const items = Object.entries(selections);
+    if (items.some(([id, keys]) => !questionIds.includes(id) || !Array.isArray(keys) || keys.length > maxParts ||
+      keys.some(key => typeof key !== "string") || keys.length !== new Set(keys).size)) {
+      return Response.json({ error: "请检查小问编号和所属题目" }, { status: 400 });
+    }
+    const sources = await selectedQuestionSources(ownerId, Object.keys(selections));
+    for (const [id, keys] of items) {
+      const question = sources.get(id);
+      const warning = question ? selectedParts(question, keys).warning : "原题不可用";
+      if (warning) return Response.json({ error: "小问选择已失效，请重新核对或恢复整题。" + warning }, { status: 409 });
+    }
   }
   const placeholders = questionIds.map(() => "?").join(",");
   const row = sqlite.prepare(
@@ -63,7 +83,7 @@ export async function POST(request: Request) {
     transaction.prepare("DELETE FROM paper_items WHERE paper_id = ?").run(id);
     const insert = transaction.prepare("INSERT INTO paper_items (paper_id, question_id, position, score) VALUES (?, ?, ?, ?)");
     questionIds.forEach((questionId, position) => {
-      const score = Math.max(0, Math.min(100, Math.round(Number(payload.scores?.[questionId]) || 0)));
+      const score = Math.max(0, Math.min(100, Math.round((Number(payload.scores?.[questionId]) || 0) * 2) / 2));
       insert.run(id, questionId, position, score);
     });
   });

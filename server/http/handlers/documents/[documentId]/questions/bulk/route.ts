@@ -1,3 +1,4 @@
+import { noStructureIssuesSql } from "../../../../../../../lib/structure-review";
 import { sqliteTransaction } from "../../../../../../../db";
 import { ensureDatabase } from "../../../../../../../db/bootstrap";
 import { now, requestOwner } from "../../../../../../../lib/server";
@@ -29,7 +30,7 @@ export async function POST(request: Request, context: { params: Promise<{ docume
     const result = payload.action === "approve_without_review"
       ? transaction.prepare(
           `UPDATE questions SET status = 'approved', needs_human_review = 0, updated_at = ?
-            WHERE document_id = ? AND status <> 'approved' AND (? = 1 OR (needs_human_review = 0 AND status = 'pending'))`,
+            WHERE document_id = ? AND status <> 'approved' AND ${noStructureIssuesSql} AND (? = 1 OR (needs_human_review = 0 AND status = 'pending'))`,
         ).run(timestamp, documentId, automaticAiReviewEnabled(ownerId) ? 0 : 1)
       : transaction.prepare(
           `UPDATE questions SET status = 'pending', updated_at = ?

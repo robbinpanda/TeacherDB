@@ -4,7 +4,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { BookOpen, Check, ChevronRight, Download, FlaskConical, Search, Sparkles, Upload } from "lucide-react";
-import { subjects } from "../lib/education-taxonomy";
+import { educationStages, gradesByStage, stageFromGrade, subjects } from "../lib/education-taxonomy";
+import { useEducationScope } from "./AppShell";
 import { builtInTeachingSkill, skillGrades } from "../lib/teaching-skill-catalog";
 import type { SkillTrial, TeachingSkill } from "../lib/teaching-skill-store";
 import { MathText } from "./MathText";
@@ -22,8 +23,9 @@ function downloadSkill(name: string, content: string) {
 }
 
 export function TeachingSkills() {
-  const [subject, setSubject] = useState<string>("数学");
-  const [grade, setGrade] = useState("九年级");
+  const scope = useEducationScope();
+  const [subject, setSubject] = useState<string>(scope.subject);
+  const [grade, setGrade] = useState<string>(educationStages.find(stage => stage.value === scope.stage)!.defaultGrade);
   const canLeaveRef = useRef<() => boolean>(() => true);
   return <div className="school-page skill-page">
     <header className="school-page-header"><div><h1>识题规则</h1><p>把常用试卷的识别经验，保存成可复用的方案。</p></div></header>
@@ -50,7 +52,7 @@ function SkillWorkbench({ subject, grade, canLeaveRef }: { subject: string; grad
   const [profiles, setProfiles] = useState<Array<{ id: string; displayName: string }>>([]);
   const [profileId, setProfileId] = useState("");
   const [reviewerProfileId, setReviewerProfileId] = useState("");
-  const [compareGrade, setCompareGrade] = useState(grade === "高三" ? "高二" : "高三");
+  const [compareGrade, setCompareGrade] = useState(gradesByStage[stageFromGrade(grade)].find(candidate => candidate !== grade) ?? grade);
   const [compareSubject, setCompareSubject] = useState(subject);
   const [notes, setNotes] = useState("");
   const [confirmed, setConfirmed] = useState(false);

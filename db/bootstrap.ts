@@ -1,3 +1,4 @@
+import { partSchema } from "./question-parts";
 import { migrateEducationScopes } from "./education-scope-migration";
 import { teachingSkillSchemaSql } from "../lib/teaching-skill-store";
 import { getSqlite } from ".";
@@ -526,7 +527,13 @@ function installBaseline(sqlite: ReturnType<typeof getSqlite>) {
   );
 }
 
-export const DATABASE_VERSION = 11;
+export const DATABASE_VERSION = 12;
+
+function addTextbookPreferences(sqlite: ReturnType<typeof getSqlite>) {
+  if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('app_settings') WHERE name='preferred_textbooks_json'").get()) {
+    sqlite.exec("ALTER TABLE app_settings ADD COLUMN preferred_textbooks_json TEXT NOT NULL DEFAULT '{}'");
+  }
+}
 
 function initialize() {
   runMigrations(getSqlite(), [
@@ -625,7 +632,16 @@ function initialize() {
       `),
     },
     { version: 11, name: "education-scope-isolation", checksum: "education-scope-isolation-v1", up: migrateEducationScopes },
+    { version: 12, name: "question-parts", checksum: "question-parts-v1", up(sqlite) {
+      sqlite.exec("ALTER TABLE questions ADD COLUMN source_label TEXT");
+      sqlite.exec(partSchema);
+      addTextbookPreferences(sqlite);
+    } },
   ]);
+  // Pre-release v12 databases already have the parts ledger entry. Keep the
+  // original baseline checksum intact and check the optional column under lock.
+  const sqlite = getSqlite();
+  sqlite.transaction(() => addTextbookPreferences(sqlite)).immediate();
   initialized = true;
 }
 

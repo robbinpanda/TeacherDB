@@ -1,4 +1,5 @@
-import type { QuestionType, VariationReview } from "./types";
+import { teachingAnnotations, isEvidenceTag } from "./question-parts.ts";
+import type { QuestionPart, QuestionType, VariationReview } from "./types";
 import { parseQuestionDiagram, type QuestionDiagram } from "./question-diagrams.ts";
 
 function objectValue(value: unknown) {
@@ -29,6 +30,7 @@ export type ValidatedVariation = {
   answer: string;
   analysis: string;
   tags: string[];
+  parts?: QuestionPart[];
   changeNote: string;
   diagram: QuestionDiagram | null;
 };
@@ -50,7 +52,7 @@ export function parseVariationModelContent(input: {
   const rawVariations = Array.isArray(root?.variations) ? root.variations : [];
   if (rawVariations.length < input.count) throw new Error(`模型仅返回 ${rawVariations.length} 道有效候选，少于要求的 ${input.count} 道，请重试`);
   const allowed = new Set(input.allowedTags);
-  const fallbackTags = input.fallbackTags.filter((tag) => allowed.has(tag)).slice(0, 3);
+  const fallbackTags = input.fallbackTags.filter((tag) => allowed.has(tag) && !isEvidenceTag(tag)).slice(0, 8);
   const seenStems = new Set([comparableStem(input.sourceStem)]);
   return rawVariations.slice(0, input.count).map((raw, index) => {
     const value = objectValue(raw);
@@ -79,9 +81,8 @@ export function parseVariationModelContent(input: {
     const stemKey = comparableStem(stem);
     if (!stemKey || seenStems.has(stemKey)) throw new Error(`第 ${index + 1} 道变式题与原题或其他变式重复`);
     seenStems.add(stemKey);
-    const tags = Array.isArray(value.tags)
-      ? Array.from(new Set(value.tags.map(String).filter((tag) => allowed.has(tag)))).slice(0, 3)
-      : fallbackTags;
+    const { tags, parts, invalid } = teachingAnnotations(value, { stem, options }, allowed);
+    if (invalid) throw new Error("变式小问与题干不一致");
     const answer = boundedText(value.answer, 6000, true);
     const analysis = boundedText(value.analysis, 12000, true);
     if (input.allowDiagrams === false && value.diagram !== undefined && value.diagram !== null) {
@@ -101,6 +102,7 @@ export function parseVariationModelContent(input: {
       answer,
       analysis,
       tags: tags.length ? tags : fallbackTags,
+      ...(parts.length ? { parts } : {}),
       changeNote: boundedText(value.changeNote, 300) || "调整题目条件与设问方式",
       diagram,
     };

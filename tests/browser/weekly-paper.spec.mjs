@@ -34,7 +34,7 @@ test("从多词检索生成周测、导出 Word，并筛掉刚用过的题", asy
     await importer.getByRole("button", { name: "关闭导入" }).click();
     await page.getByRole("link", { name: "出一份周测" }).click();
     const draft = page.locator(".teaching-draft");
-    await draft.getByRole("combobox", { name: "知识点", exact: true }).selectOption("二次函数与图象");
+    await draft.getByRole("combobox", { name: "教学标签", exact: true }).selectOption("二次函数与图象");
     await draft.getByLabel("题量").fill("2");
     await draft.getByRole("button", { name: "生成周测草稿" }).click();
     await expect(page.locator(".paper-order-item")).toHaveCount(2);

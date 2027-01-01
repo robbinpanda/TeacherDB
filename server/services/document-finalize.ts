@@ -87,7 +87,10 @@ export async function finalizeDocument(ownerId: string, documentId: string, work
     finalizeDocumentState(transaction, { documentId, terminalError, timestamp });
     if (!terminalError && (activeJob?.aiReviewEnabled === 0 || !automaticAiReviewEnabled(ownerId))) {
       clearDocumentReviewRequirements(transaction, documentId, timestamp);
-      transaction.prepare("UPDATE document_jobs SET stream_message='整卷识别完成，可一键全部入库' WHERE document_id=?").run(documentId);
+      transaction.prepare(`UPDATE document_jobs SET stream_message=CASE
+        WHEN EXISTS (SELECT 1 FROM questions WHERE document_id=? AND status='needs_attention')
+          THEN '整卷识别完成，请核对题号、材料或小问后入库'
+          ELSE '整卷识别完成，可一键全部入库' END WHERE document_id=?`).run(documentId, documentId);
     }
     });
   } catch (error) {

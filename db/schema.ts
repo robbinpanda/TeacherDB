@@ -88,6 +88,7 @@ export const questions = sqliteTable("questions", {
   number: text("number").notNull(),
   type: text("type").notNull(),
   stem: text("stem").notNull(),
+  sourceLabel: text("source_label"),
   optionsJson: text("options_json"),
   answer: text("answer").notNull().default(""),
   analysis: text("analysis").notNull().default(""),
@@ -154,6 +155,18 @@ export const variationCandidates = sqliteTable("variation_candidates", {
 }, (table) => [
   uniqueIndex("variation_candidates_run_ordinal_idx").on(table.runId, table.ordinal),
   index("variation_candidates_run_status_idx").on(table.runId, table.status),
+]);
+
+export const questionParts = sqliteTable("question_parts", {
+  questionId: text("question_id").notNull().references(() => questions.id, { onDelete: "cascade" }),
+  partKey: text("part_key").notNull(),
+  position: integer("position").notNull(),
+  stem: text("stem").notNull(),
+  type: text("type").notNull(),
+  tagsJson: text("tags_json").notNull(),
+}, table => [
+  primaryKey({ columns: [table.questionId, table.partKey] }),
+  uniqueIndex("question_part_position").on(table.questionId, table.position),
 ]);
 
 export const questionRegions = sqliteTable("question_regions", {
@@ -460,6 +473,7 @@ export const appSettings = sqliteTable("app_settings", {
   extractionFailureStreak: integer("extraction_failure_streak").notNull().default(0),
   preferredRegion: text("preferred_region"),
   preferredTextbook: text("preferred_textbook"),
+  preferredTextbooksJson: text("preferred_textbooks_json").notNull().default("{}"),
   preferredGradesJson: text("preferred_grades_json").notNull().default("[]"),
   updatedAt: text("updated_at").notNull(),
 });

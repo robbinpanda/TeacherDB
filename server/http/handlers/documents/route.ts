@@ -12,6 +12,7 @@ export async function GET(request: Request) {
   return Response.json(await getDocumentPage(requestOwner(request), {
     scope: requestEducationScope(request),
     page: Number(params.get("page") ?? 1), pageSize: Number(params.get("pageSize") ?? 50),
+    unclassifiedPage: Number(params.get("unclassifiedPage") ?? 1),
     group: params.get("group") as DocumentListOptions["group"], sort: params.get("sort") as DocumentListOptions["sort"], search: params.get("search") ?? "",
   }), { headers: { "cache-control": "no-store" } });
 }

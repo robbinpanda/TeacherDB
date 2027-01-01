@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { canonicalEducationSubject } from "./education-taxonomy.ts";
-import type { QuestionType, VariationReview } from "./types";
+import { validParts } from "./question-parts.ts";
+import { splitSharedMaterial } from "./shared-material.ts";
+import type { QuestionPart, QuestionType, VariationReview } from "./types";
 
 export const QUESTION_PACKAGE_MIME = "application/vnd.jianti.question-bank+gzip";
 export const MAX_PACKAGE_BYTES = 50 * 1024 * 1024;
@@ -18,6 +20,8 @@ export type SharedQuestionAsset = {
 };
 
 export type SharedQuestion = {
+  parts?: QuestionPart[];
+  sourceLabel?: string;
   externalId: string;
   parentExternalId: string | null;
   variationKind: string | null;
@@ -44,6 +48,11 @@ export type SharedQuestion = {
   assets: SharedQuestionAsset[];
 };
 
+export type SourceGroup = {
+  documentKey: string;
+  members: { externalId: string; number: string }[];
+};
+
 export type QuestionPackage = {
   format: "jianti-question-bank";
   schemaVersion: 1;
@@ -52,6 +61,7 @@ export type QuestionPackage = {
   exportedAt: string;
   questionCount: number;
   questions: SharedQuestion[];
+  sourceGroups?: SourceGroup[];
 };
 
 export function sha256(bytes: Uint8Array) {
@@ -119,14 +129,14 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
   if (!source) throw new Error(`第 ${index + 1} 道题缺少来源信息`);
   const type = String(item.type);
   if (!["single", "multiple", "fill", "answer"].includes(type)) throw new Error(`第 ${index + 1} 道题题型无效`);
-  if (Array.isArray(item.options) && item.options.length > 8) throw new Error(`第 ${index + 1} 道题选项过多`);
+  if (Array.isArray(item.options) && item.options.length > 20) throw new Error(`第 ${index + 1} 道题选项过多`);
   const options = Array.isArray(item.options) ? item.options.map((option) => {
     const row = option && typeof option === "object" ? option as Record<string, unknown> : null;
     if (!row) throw new Error("选项结构无效");
-    return { key: text(row.key, "选项序号", 4, true), content: text(row.content, "选项内容", 2000, true) };
+    return { key: text(row.key, "选项序号", 20, true), content: text(row.content, "选项内容", 20000) };
   }) : [];
   if (new Set(options.map((option) => option.key.toLocaleUpperCase())).size !== options.length) throw new Error("题目包含重复选项序号");
-  if (Array.isArray(item.tags) && item.tags.length > 20) throw new Error(`第 ${index + 1} 道题标签过多`);
+  if (Array.isArray(item.tags) && item.tags.length > 32) throw new Error(`第 ${index + 1} 道题标签过多`);
   const tags = Array.isArray(item.tags)
     ? Array.from(new Set(item.tags.map((tag) => text(tag, "标签", 32, true))))
     : [];
@@ -134,7 +144,7 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
   const folder = Array.isArray(item.folderPath)
     ? item.folderPath.map((part) => text(part, "文件夹名称", 80, true))
     : [];
-  if (Array.isArray(item.assets) && item.assets.length > 20) throw new Error(`第 ${index + 1} 道题图片过多`);
+  if (Array.isArray(item.assets) && item.assets.length > 32) throw new Error(`第 ${index + 1} 道题图片过多`);
   const assets = Array.isArray(item.assets) ? item.assets.map(validateAsset) : [];
   const rawReview = item.variationReview && typeof item.variationReview === "object"
     ? item.variationReview as Record<string, unknown>
@@ -158,6 +168,9 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
       reviewer: nullableText(rawReview.reviewer, "审校模型", 100),
     };
   }
+  if (item.sourceLabel != null && typeof item.sourceLabel !== "string") throw new Error("原题标识无效");
+  const stem = text(item.stem, "题干", 50000, true);
+  if (item.parts !== undefined && !validParts(stem, item.parts)) throw new Error("共享包小问与题干不一致");
   const sourceSubject = text(source.subject, "学科", 32, true);
   return {
     externalId: text(item.externalId, "题目标识", 100, true),
@@ -167,10 +180,12 @@ function validateQuestion(value: unknown, index: number): SharedQuestion {
     folderPath: folder,
     number: text(item.number, "题号", 40, true),
     type: type as QuestionType,
-    stem: text(item.stem, "题干", 12000, true),
+    stem,
+    ...(item.parts ? { parts: item.parts.map(({ key, type, tags }) => ({ key, type, tags })) } : {}),
+    ...(item.sourceLabel != null ? { sourceLabel: text(item.sourceLabel, "原题标识", 100) } : {}),
     options,
-    answer: text(item.answer, "答案", 6000),
-    analysis: text(item.analysis, "解析", 12000),
+    answer: text(item.answer, "答案", 50000),
+    analysis: text(item.analysis, "解析", 100000),
     tags,
     source: {
       documentKey: text(source.documentKey, "来源标识", 100, true),
@@ -220,6 +235,39 @@ function validateQuestionRelationships(questions: SharedQuestion[]) {
   }
 }
 
+export function validSourceNumber(number: string, stem: string) {
+  return /^[1-9]\d{0,5}$/.test(number) && Number(splitSharedMaterial(stem)?.firstNumber ?? 1) <= Number(number);
+}
+
+/** A package can include older, ungrouped sources. Each declared source must
+ * cover its own exported rows exactly once, even for a partial reading set. */
+function validateSourceGroups(value: unknown, questions: SharedQuestion[]): SourceGroup[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > questions.length) throw new Error("共享包来源分组无效");
+  const byId = new Map(questions.map(question => [question.externalId, question]));
+  const counts = new Map<string, number>();
+  for (const { source } of questions) counts.set(source.documentKey, (counts.get(source.documentKey) ?? 0) + 1);
+  const seen = new Set<string>();
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  return value.map(group => {
+    const key = group?.documentKey;
+    if (typeof key !== "string" || !uuid.test(key) || seen.has(key) || !Array.isArray(group.members)
+      || group.members.length !== counts.get(key)) throw new Error("共享包来源分组缺失、重复或不完整");
+    seen.add(key);
+    const ids = new Set<string>();
+    const members = group.members.map((member: SourceGroup["members"][number]) => {
+      const question = byId.get(member?.externalId);
+      if (!question || !uuid.test(question.externalId) || question.source.documentKey !== key ||
+        ids.has(question.externalId) || question.number !== member.number || !validSourceNumber(question.number, question.stem)) {
+        throw new Error("共享包来源分组与试卷、题号不一致");
+      }
+      ids.add(question.externalId);
+      return { externalId: question.externalId, number: question.number };
+    });
+    return { documentKey: key, members };
+  });
+}
+
 export function readQuestionPackage(bytes: Uint8Array) {
   if (!bytes.length || bytes.byteLength > MAX_PACKAGE_BYTES) throw new Error("共享包必须小于 50 MB");
   let unpacked: Buffer;
@@ -247,6 +295,7 @@ export function readQuestionPackage(bytes: Uint8Array) {
   const uniqueIds = new Set(questions.map((question) => question.externalId));
   if (uniqueIds.size !== questions.length) throw new Error("共享包存在重复题目标识");
   validateQuestionRelationships(questions);
+  const sourceGroups = validateSourceGroups(root.sourceGroups, questions);
   let totalAssetBytes = 0;
   let totalAssetCount = 0;
   for (const question of questions) for (const asset of question.assets) {
@@ -263,5 +312,6 @@ export function readQuestionPackage(bytes: Uint8Array) {
     exportedAt: text(root.exportedAt, "导出时间", 64),
     questionCount: questions.length,
     questions,
+    ...(sourceGroups ? { sourceGroups } : {}),
   } satisfies QuestionPackage;
 }

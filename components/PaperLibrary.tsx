@@ -5,13 +5,34 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarPlus, ChevronRight, FilePlus2, FileText, Files, Folder, FolderPlus, Inbox, MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
-import { stageLabel } from "../lib/education-taxonomy";
+import { paperFolderSuggestions } from "../lib/subject-papers";
+import { canonicalEducationGrade, canonicalEducationSubject, isEducationStage, stageLabel } from "../lib/education-taxonomy";
 import type { PaperFolderRecord, PaperLibraryRecord } from "../lib/paper-library";
 import { SelectionCheckbox } from "./SelectionCheckbox";
-import { useTeacherMode } from "./AppShell";
+import { useTeacherMode, useEducationScope } from "./AppShell";
 
 type RenameTarget = { kind: "folder" | "paper" | "uploaded"; id: string; name: string } | null;
 type SortMode = "updated" | "name" | "questions";
+
+export function filterLibraryPapers(papers: PaperLibraryRecord[], search: string, requestedTag: string) {
+  // A move or deletion may remove the last occurrence of a tag from this folder.
+  // A text search alone must not change the available tags.
+  const availableTags = [...new Set(papers.flatMap(paper => paper.tags ?? []))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const activeTag = availableTags.includes(requestedTag) ? requestedTag : "";
+  const terms = search.normalize("NFKC").toLocaleLowerCase("zh-CN").split(/\s+/).filter(Boolean)
+    .map(text => ({ text, subject: canonicalEducationSubject(text), grade: canonicalEducationGrade(text) }));
+  const matching = papers.filter(paper => {
+    if (activeTag && !paper.tags?.includes(activeTag)) return false;
+    if (!terms.length) return true;
+    const text = [paper.title, paper.subtitle, paper.subject, paper.grade, paper.year, paper.examType, paper.school,
+      paper.region, paper.textbook, ...paper.tags ?? []].join(" ").normalize("NFKC").toLocaleLowerCase("zh-CN");
+    const subject = canonicalEducationSubject(paper.subject);
+    const grade = canonicalEducationGrade(paper.grade);
+    return terms.every(term => text.includes(term.text) ||
+      (term.subject && term.subject === subject) || (term.grade && term.grade === grade));
+  });
+  return { availableTags, activeTag, matching };
+}
 
 function formatTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
@@ -21,6 +42,9 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
   const router = useRouter();
   const requestDelete = useUndoDelete();
   const { mode } = useTeacherMode();
+  const { subject, stage } = useEducationScope();
+  const suggestions = paperFolderSuggestions(subject, stage);
+  const [teachingTag, setTeachingTag] = useState("");
   const [folders, setFolders] = useState(initialFolders);
   const [papers, setPapers] = useState(initialPapers);
   const [previousPapers, setPreviousPapers] = useState(initialPapers);
@@ -42,7 +66,7 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
   const [busy, setBusy] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
-  const selectionScope = JSON.stringify([requestedFolderId, search, kind, sortMode]);
+  const selectionScope = JSON.stringify([requestedFolderId, search, kind, sortMode, teachingTag]);
   const [previousScope, setPreviousScope] = useState(selectionScope);
   if (previousScope !== selectionScope) {
     setPreviousScope(selectionScope);
@@ -96,14 +120,16 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
     return path;
   }, [currentFolder, folders]);
 
-  const normalizedSearch = search.trim().toLocaleLowerCase("zh-CN");
+  const normalizedSearch = search.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");
   const locationFolders = allPapersView ? [] : folders.filter((folder) => folder.parentId === currentFolderId);
   const locationPapers = allPapersView ? papers : papers.filter((paper) => paper.folderId === currentFolderId);
   const visibleFolders = (normalizedSearch
     ? folders.filter((folder) => `${folderPath(folder)} ${folder.name}`.toLocaleLowerCase("zh-CN").includes(normalizedSearch))
     : locationFolders).sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));
-  const visiblePapers = locationPapers.filter((paper) => (kind === "all" || paper.kind === kind)
-    && `${paper.title} ${paper.subtitle} ${paper.subject} ${paper.grade}`.toLocaleLowerCase("zh-CN").includes(normalizedSearch))
+  const scopePapers = locationPapers.filter(paper => kind === "all" || paper.kind === kind);
+  const { availableTags, activeTag, matching } = filterLibraryPapers(scopePapers, search, teachingTag);
+  if (activeTag !== teachingTag) setTeachingTag(activeTag);
+  const visiblePapers = matching
     .sort((left, right) => sortMode === "name" ? left.title.localeCompare(right.title, "zh-CN")
       : sortMode === "questions" ? right.questionCount - left.questionCount : Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
 
@@ -160,6 +186,7 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
   const statusLabels: Record<string, string> = { uploading: "上传中", awaiting_model: "待识别", extracting: "识别中", reviewing: "待审核", failed: "识别失败", complete: "已入库", saved: "已保存" };
 
   function openFolder(folderId: string | null) {
+    setTeachingTag("");
     if (busy) return;
     setSelectedKeys([]);
     setSearch("");
@@ -168,6 +195,7 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
   }
 
   function openAllPapers() {
+    setTeachingTag("");
     if (busy) return;
     setSelectedKeys([]);
     setSearch("");
@@ -274,7 +302,7 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
 
   return <div className="paper-library-page">
     <header className="paper-library-header"><div><h1>试卷库</h1><p>收藏每一份原卷，打磨每一份作品。</p></div><div className="resource-actions"><Link href="/?import=1" className="btn"><FileText size={16} />上传原卷</Link><Link href="/papers/new" className="btn btn-primary"><Plus size={17} /> 新建组卷</Link></div></header>
-    <div className="resource-tabs" role="tablist" aria-label="试卷类型">{([['all', '全部试卷'], ['uploaded', '上传原卷'], ['assembled', '组卷作品']] as const).map(([value, label]) => <button key={value} role="tab" aria-selected={kind === value} disabled={busy} onClick={() => { setKind(value); setOpenMenu(null); }}>{label}<span>{papers.filter(p => value === 'all' || p.kind === value).length}</span></button>)}<button className="resource-folder-toggle" aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}><Folder size={15} /> 文件夹管理</button></div>
+    <div className="resource-tabs" role="tablist" aria-label="试卷类型">{([['all', '全部试卷'], ['uploaded', '上传原卷'], ['assembled', '组卷作品']] as const).map(([value, label]) => <button key={value} role="tab" aria-selected={kind === value} disabled={busy} onClick={() => { setKind(value); setTeachingTag(""); setOpenMenu(null); }}>{label}<span>{papers.filter(p => value === 'all' || p.kind === value).length}</span></button>)}<button className="resource-folder-toggle" aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}><Folder size={15} /> 文件夹管理</button></div>
     <div className={`paper-library-shell asset-library${foldersOpen || !allPapersView ? " with-folders" : ""}`}>
       {(foldersOpen || !allPapersView) && <aside className="paper-folder-tree">
         <button type="button" className={allPapersView ? "active" : ""} onClick={openAllPapers}><Files size={14} /><span>所有文件夹</span></button>
@@ -289,7 +317,11 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
             <span className="asset-result-count">{visiblePapers.length} 份{normalizedSearch ? "匹配" : ""}</span>
           </nav>
           <div className="paper-library-controls">
-            <label className="paper-library-search"><Search size={13} /><input aria-label="搜索当前范围试卷" placeholder="搜索试卷名称、学科…" disabled={busy} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+            <label className="paper-library-search"><Search size={13} /><input aria-label="搜索当前范围试卷" placeholder="卷名、年份、年级、词组…" disabled={busy} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+            {(availableTags.length > 0 || teachingTag) && <select aria-label="按教学标签筛选试卷" disabled={busy} value={teachingTag} onChange={event => setTeachingTag(event.target.value)}>
+              <option value="">全部教学标签</option>
+              {availableTags.map(tag => <option key={tag}>{tag}</option>)}
+            </select>}
             <select aria-label="试卷排序" disabled={busy} value={sortMode} onChange={(event) => setSortMode(event.target.value as SortMode)}><option value="updated">最近更新</option><option value="name">按名称</option><option value="questions">题目最多</option></select>
 
             {!allPapersView && <button type="button" className="btn btn-small" onClick={() => beginCreateFolder(currentFolderId)}><FolderPlus size={14} /> {currentFolderId ? "新建子文件夹" : "新建文件夹"}</button>}
@@ -316,9 +348,9 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
             const status = paper.sourceRemoved ? "原文件已删除" : !uploaded && paper.questionCount === 0 ? "空白草稿" : statusLabels[paper.status] ?? paper.status;
             return <tr key={menuKey} data-kind={paper.kind} aria-selected={selectedKeys.includes(menuKey)}>
               <td className="asset-selection"><SelectionCheckbox label={`选择试卷 ${paper.title}`} checked={selectedKeys.includes(menuKey)} disabled={busy} onChange={() => togglePaper(paper)} /></td>
-              <td className="asset-name-column"><div className="asset-identity"><span className={`asset-type-icon ${paper.kind}`} aria-hidden="true">{uploaded ? <FileText size={21} strokeWidth={1.7} /> : <FilePlus2 size={21} strokeWidth={1.7} />}</span><div><Link className="asset-title" title={paper.title} href={previewUrl}>{paper.title}</Link><small title={paper.subtitle}>{paper.sourceRemoved ? "原文件已删除 · 可查看处理后的试卷" : paper.subtitle || (uploaded ? "查看处理后的试卷" : "可继续编排与导出")}</small></div></div></td>
+              <td className="asset-name-column"><div className="asset-identity"><span className={`asset-type-icon ${paper.kind}`} aria-hidden="true">{uploaded ? <FileText size={21} strokeWidth={1.7} /> : <FilePlus2 size={21} strokeWidth={1.7} />}</span><div><Link className="asset-title" title={paper.title} href={previewUrl}>{paper.title}</Link><small title={[paper.subtitle, ...(paper.tags ?? [])].filter(Boolean).join(" · ")}>{paper.sourceRemoved ? "原文件已删除 · 可查看处理后的试卷" : [paper.year, paper.examType, paper.region, paper.subtitle, ...(paper.tags ?? []).filter(tag => /^任务·/.test(tag)).slice(0, 2)].filter(Boolean).join(" · ") || (uploaded ? "查看处理后的试卷" : "可继续编排与导出")}</small></div></div></td>
               <td><span className="resource-badge">{uploaded ? "上传原卷" : "组卷作品"}</span></td>
-              <td>{[paper.subject, paper.grade || (paper.stage ? stageLabel(paper.stage as "primary" | "middle" | "high") : "")].filter(Boolean).join(" · ") || "未设置"}</td>
+              <td>{[paper.subject, paper.grade || (isEducationStage(paper.stage) ? stageLabel(paper.stage) : "")].filter(Boolean).join(" · ") || "未设置"}</td>
               <td>{paper.questionCount} 题{uploaded && paper.questionCount > paper.approvedCount && <small>{paper.approvedCount} 题已入库</small>}</td><td><span className="asset-status">{status}</span></td><td><time dateTime={paper.updatedAt}>{formatTime(paper.updatedAt)}</time></td>
               <td><div className="asset-row-actions">{uploaded ? <Link href={previewUrl}>查看试卷</Link> : <Link href={editUrl}>继续编辑</Link>}
                 <details className="asset-menu" open={openMenu === menuKey} onToggle={event => menuToggle(menuKey, event.currentTarget)}><summary aria-label={`${paper.title} 操作`}><MoreHorizontal size={18} /></summary><div>
@@ -330,11 +362,11 @@ export function PaperLibrary({ initialFolders, initialPapers, requestedFolderId 
             </tr>;
           })}
         </tbody></table></div>
-        {!visiblePapers.length && <div className="paper-library-empty"><FileText size={28} /><h2>{normalizedSearch ? "没有匹配的试卷" : !allPapersView ? "当前文件夹没有此类试卷" : kind === "uploaded" ? "还没有上传原卷" : kind === "assembled" ? "还没有组卷作品" : "还没有试卷资产"}</h2><p>{normalizedSearch ? "试试其他名称，或清空搜索条件。" : "上传原卷后可识别入库；从题库选题组卷并保存后，可在这里继续编辑。"}</p>{normalizedSearch ? <button className="btn" onClick={() => setSearch("")}>清空搜索</button> : <Link href={kind === "uploaded" ? "/?import=1" : "/papers/new"} className="btn">{kind === "uploaded" ? "上传原卷" : "新建组卷"}</Link>}</div>}
+        {!visiblePapers.length && <div className="paper-library-empty"><FileText size={28} /><h2>{normalizedSearch || teachingTag ? "没有匹配的试卷" : !allPapersView ? "当前文件夹没有此类试卷" : kind === "uploaded" ? "还没有上传原卷" : kind === "assembled" ? "还没有组卷作品" : "还没有试卷资产"}</h2><p>{normalizedSearch || teachingTag ? "试试其他名称，或清空搜索条件。" : "上传原卷后可识别入库；从题库选题组卷并保存后，可在这里继续编辑。"}</p>{normalizedSearch || teachingTag ? <button className="btn" onClick={() => { setSearch(""); setTeachingTag(""); }}>清空搜索</button> : <Link href={kind === "uploaded" ? "/?import=1" : "/papers/new"} className="btn">{kind === "uploaded" ? "上传原卷" : "新建组卷"}</Link>}</div>}
 
       </main>
     </div>
-    {createParentId !== undefined && <div className="paper-library-modal" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCreateFolder(); }}><form role="dialog" aria-modal="true" aria-labelledby="create-folder-title" onSubmit={(event) => { event.preventDefault(); void run(createFolder); }}><span className="paper-library-modal-icon"><FolderPlus size={18} /></span><h2 id="create-folder-title">{createParentId ? "新建子文件夹" : "新建主文件夹"}</h2><p>{createParentId ? `创建位置：试卷库 / ${createParent ? folderPath(createParent) : "当前文件夹"}` : "创建位置：试卷库未分文件夹"}</p><label><span>文件夹名称</span><input autoFocus placeholder="例如：2026 二模" value={newFolderName} onChange={(event) => setNewFolderName(event.target.value)} /></label>{error && <p className="paper-library-modal-error">{error}</p>}<div><button type="button" className="btn" onClick={closeCreateFolder}>取消</button><button type="submit" className="btn btn-primary" disabled={busy || !newFolderName.trim()}>创建</button></div></form></div>}
+    {createParentId !== undefined && <div className="paper-library-modal" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCreateFolder(); }}><form role="dialog" aria-modal="true" aria-labelledby="create-folder-title" onSubmit={(event) => { event.preventDefault(); void run(createFolder); }}><span className="paper-library-modal-icon"><FolderPlus size={18} /></span><h2 id="create-folder-title">{createParentId ? "新建子文件夹" : "新建主文件夹"}</h2><p>{createParentId ? `创建位置：试卷库 / ${createParent ? folderPath(createParent) : "当前文件夹"}` : "创建位置：试卷库未分文件夹"}</p><label><span>文件夹名称</span><input autoFocus placeholder="例如：2026 二模" value={newFolderName} onChange={(event) => setNewFolderName(event.target.value)} /></label><section className="paper-folder-suggestions" aria-label="建议文件夹名称"><small>{stageLabel(stage)}{subject} · 常用分类</small>{suggestions.map(item => <button key={item} type="button" onClick={() => setNewFolderName(item)}>{item}</button>)}</section>{error && <p className="paper-library-modal-error">{error}</p>}<div><button type="button" className="btn" onClick={closeCreateFolder}>取消</button><button type="submit" className="btn btn-primary" disabled={busy || !newFolderName.trim()}>创建</button></div></form></div>}
     {renameTarget && <div className="paper-library-modal" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeRename(); }}><form role="dialog" aria-modal="true" aria-labelledby="rename-title" onSubmit={(event) => { event.preventDefault(); void run(renameItem); }}><h2 id="rename-title">重命名{renameTarget.kind === "folder" ? "文件夹" : "试卷"}</h2><label><span>新名称</span><input autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} /></label>{error && <p className="paper-library-modal-error">{error}</p>}<div><button type="button" className="btn" onClick={closeRename}>取消</button><button type="submit" className="btn btn-primary" disabled={busy || !renameValue.trim()}>保存</button></div></form></div>}
   </div>;
 }

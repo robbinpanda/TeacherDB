@@ -15,7 +15,7 @@ export async function GET(request: Request) {
     sourceKind: url.searchParams.get("sourceKind") ?? undefined,
     query: url.searchParams.get("q") ?? undefined,
     type: url.searchParams.get("type") ?? undefined,
-    tag: url.searchParams.get("tag") ?? undefined,
+    tags: url.searchParams.getAll("tag"),
     documentId: url.searchParams.get("documentId") ?? undefined,
     subject: requestEducationScope(request).subject,
     grade: url.searchParams.get("grade") ?? undefined,

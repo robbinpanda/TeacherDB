@@ -63,3 +63,11 @@ test('双栏以较高的一栏为准，不能侵入另一栏已占用区域', ()
   assert.deepEqual(pages[0].answers, []);
   assert.deepEqual(pages[1].columns[0].map(item => item.index), [2]);
 });
+
+test('首页第二栏含图题计入题后间距，正好放下时不多换一页', () => {
+  const layout = height => paginatePaper([400, height].map(h => answer(h, { answer: false, headingHeight: 30 })), 1000, 200, 20, 2);
+  const positions = pages => pages.map(page => page.columns.map(items => items.map(item => item.index)));
+  assert.deepEqual(positions(layout(750)), [[[0], [1]]]);
+  assert.deepEqual(positions(layout(751)), [[[0], []], [[1], []]]);
+  assert.deepEqual(positions(layout(765)), [[[0], []], [[1], []]]);
+});

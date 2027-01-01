@@ -1,8 +1,11 @@
+import { readParts } from "../db/question-parts";
 import { isWordDocument } from "./word-mime";
 import { loadWordSummary } from "./word-report";
 import { questionUsage, recentUseClause } from "./question-usage";
 import { searchGroups, type SearchVocabularyEntry } from "./search-terms";
-import { documentScopeSql, documentStageSql, type EducationScope } from "./education-scope";
+import { canonicalEducationGrade, canonicalEducationSubject, educationGradeVariants, subjects } from "./education-taxonomy";
+import { documentScopeSql, documentSubjectSql, documentStageSql, paperSubjectSql, type EducationScope } from "./education-scope";
+import { readTeacherProfile } from "./teacher-profile";
 import "server-only";
 import { selectDocumentWindow, type DocumentListOptions, type DocumentListResult } from "./document-list";
 
@@ -22,6 +25,8 @@ import type {
 } from "./types";
 
 type QuestionRow = {
+  updatedAt: string;
+  sourceLabel: string | null;
   id: string;
   documentId: string;
   number: string;
@@ -95,6 +100,7 @@ async function hydrateQuestions(rows: QuestionRow[], ownerId?: string): Promise<
   if (!rows.length) return [];
   const sqlite = getSqlite();
   const ids = rows.map((row) => row.id);
+  const parts = readParts(sqlite, ids);
   const usage = ownerId ? questionUsage(sqlite, ownerId, ids) : undefined;
   const assets = sqlite.prepare(
     `SELECT a.id, a.question_id AS questionId, a.kind, a.role, a.label, a.source_key AS sourceKey,
@@ -142,7 +148,10 @@ async function hydrateQuestions(rows: QuestionRow[], ownerId?: string): Promise<
     const legacyBox = parseJson<BoundingBox>(row.bboxJson, { x: 0, y: 0, width: 10, height: 10 });
     return {
       id: row.id,
+      updatedAt: row.updatedAt,
       number: row.number,
+      parts: parts.get(row.id) ?? [],
+      sourceLabel: row.sourceLabel ?? undefined,
       type: (["single", "multiple", "fill", "answer"].includes(row.type) ? row.type : "answer") as QuestionType,
       stem: row.stem,
       options: parseJson<Question["options"]>(row.optionsJson, []),
@@ -172,7 +181,7 @@ async function hydrateQuestions(rows: QuestionRow[], ownerId?: string): Promise<
       source: {
         documentId: row.documentId,
         documentName: row.documentName,
-        subject: row.subject ?? "未设置学科",
+        subject: canonicalEducationSubject(row.subject) ?? row.subject ?? "未设置学科",
         grade: row.grade ?? "未设置年级",
         year: row.sourceYear,
         examType: row.sourceExamType,
@@ -191,7 +200,7 @@ async function hydrateQuestions(rows: QuestionRow[], ownerId?: string): Promise<
 }
 
 const questionSelect = `
-  SELECT q.id, q.document_id AS documentId, q.number, q.type, q.stem,
+  SELECT q.id, q.updated_at AS updatedAt, q.document_id AS documentId, q.number, q.type, q.stem, q.source_label AS sourceLabel,
          q.options_json AS optionsJson, q.answer, q.analysis, q.page_number AS pageNumber,
          q.bbox_json AS bboxJson, q.status, q.needs_human_review AS needsHumanReview, q.confidence,
          q.missing_images_json AS missingImagesJson,
@@ -271,7 +280,7 @@ export async function getReviewData(documentId: string, ownerId: string) {
     document: {
       ...documentFields,
       wordImport,
-      subject: documentRow.subject ?? "未设置学科",
+      subject: canonicalEducationSubject(documentRow.subject) ?? documentRow.subject ?? "未设置学科",
       grade: documentRow.grade ?? "未设置年级",
       completedPageCount: reviewPages.filter((page) => page.extractionStatus === "complete").length,
       failedPageCount: reviewPages.filter((page) => page.extractionStatus === "failed").length,
@@ -279,6 +288,41 @@ export async function getReviewData(documentId: string, ownerId: string) {
     pages: reviewPages,
     questions: await hydrateQuestions(questionRows),
   };
+}
+
+/** Only resolve parents with explicit part selections. Saved papers may still
+ * reference a question which has subsequently gone back to review. */
+export async function selectedQuestionSources(ownerId: string, ids: string[]) {
+  const result = new Map<string, QuestionWithSource>();
+  if (!ids.length) return result;
+  await ensureDatabase();
+  const sqlite = getSqlite();
+  const unique = Array.from(new Set(ids));
+  for (let start = 0; start < unique.length; start += 500) {
+    const batch = unique.slice(start, start + 500);
+    const rows = sqlite.prepare(
+      `${questionSelect} WHERE d.owner_id=? AND q.id IN (${placeholders(batch.length)})`,
+    ).all(ownerId, ...batch) as QuestionRow[];
+    for (const question of await hydrateQuestions(rows)) result.set(question.id, question);
+  }
+  return result;
+}
+
+// Export membership is independent of the capped recent-question list used by
+// the paper editor. Materialise only IDs, then hydrate bounded batches in order.
+export async function approvedExportIds(ownerId: string, ids?: string[], scope?: EducationScope) {
+  if (ids && !ids.length) return [];
+  await ensureDatabase();
+  const filter = documentScopeSql(scope);
+  const eligible = getSqlite().prepare(
+    `SELECT q.id FROM questions q JOIN documents d ON d.id = q.document_id
+      WHERE d.owner_id = ? AND q.status = 'approved'${filter.sql}
+      ${ids ? "AND q.id IN (SELECT value FROM json_each(?))" :
+        "ORDER BY d.created_at DESC, q.page_number, CAST(q.number AS INTEGER), q.number, q.id"}`,
+  ).pluck().all(ownerId, ...filter.params, ...(ids ? [JSON.stringify(ids)] : [])) as string[];
+  if (!ids) return eligible;
+  const available = new Set(eligible);
+  return [...new Set(ids)].filter(id => available.has(id));
 }
 
 export async function getApprovedQuestions(ownerId: string, ids?: string[], scope?: EducationScope) {
@@ -304,6 +348,7 @@ export type QuestionSearchOptions = {
   query?: string;
   type?: string;
   tag?: string;
+  tags?: string[];
   documentId?: string;
   subject?: string;
   grade?: string;
@@ -327,13 +372,27 @@ export async function searchApprovedQuestions(ownerId: string, options: Question
   const sqlite = getSqlite();
   const clauses = ["d.owner_id = ?", "q.status = 'approved'"];
   const params: Array<string | number> = [ownerId];
-  if (options.type && ["single", "multiple", "fill", "answer"].includes(options.type)) {
-    clauses.push("q.type = ?"); params.push(options.type);
+  const type = options.type && ["single", "multiple", "fill", "answer"].includes(options.type) ? options.type : "";
+  const tags = [...new Set([...(options.tags ?? []), options.tag].filter((tag): tag is string => !!tag))];
+  // A response type and all child-specific tags must match one row. Parent context
+  // is inherited, never the tags of another sibling. Return the parent only once.
+  if (type || tags.length) {
+    const parentTag = "EXISTS (SELECT 1 FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id=q.id AND t.name=filter.value)";
+    const parent = [type && "q.type = ?", tags.length && `NOT EXISTS (SELECT 1 FROM json_each(?) filter WHERE NOT ${parentTag})`].filter(Boolean);
+    const child = [type && "p.type = ?", tags.length && `NOT EXISTS (SELECT 1 FROM json_each(?) filter WHERE NOT ${parentTag} AND NOT EXISTS
+      (SELECT 1 FROM json_each(p.tags_json) pt WHERE pt.value=filter.value))`].filter(Boolean);
+    clauses.push(`((${parent.join(" AND ")}) OR EXISTS (SELECT 1 FROM question_parts p WHERE p.question_id=q.id AND ${child.join(" AND ")}))`);
+    const args = [...(type ? [type] : []), ...(tags.length ? [JSON.stringify(tags)] : [])];
+    params.push(...args, ...args);
   }
   if (options.sourceKind && ["uploaded", "imported", "generated"].includes(options.sourceKind)) { clauses.push("d.source_kind = ?"); params.push(options.sourceKind); }
   if (options.documentId) { clauses.push("d.id = ?"); params.push(options.documentId); }
-  if (options.subject) { clauses.push("COALESCE(NULLIF(d.subject, ''), '数学') = ?"); params.push(options.subject); }
-  if (options.grade) { clauses.push("d.grade = ?"); params.push(options.grade); }
+  if (options.subject) { clauses.push(`(${documentSubjectSql()}) = ?`); params.push(canonicalEducationSubject(options.subject) ?? options.subject); }
+  if (options.grade) {
+    const variants = educationGradeVariants(options.grade);
+    clauses.push(`TRIM(d.grade) IN (${placeholders(variants.length)})`);
+    params.push(...variants);
+  }
   if (options.stage) { clauses.push(`(${documentStageSql()}) = ?`); params.push(options.stage); }
   if (options.year) { clauses.push("d.source_year = ?"); params.push(options.year); }
   if (options.examType) { clauses.push("d.source_exam_type = ?"); params.push(options.examType); }
@@ -342,10 +401,6 @@ export async function searchApprovedQuestions(ownerId: string, options: Question
   if (options.textbook) { clauses.push("d.source_textbook = ?"); params.push(options.textbook); }
   if (options.folderId === "unfiled") clauses.push("q.folder_id IS NULL");
   else if (options.folderId) { clauses.push("q.folder_id = ?"); params.push(options.folderId); }
-  if (options.tag) {
-    clauses.push("EXISTS (SELECT 1 FROM question_tags sqt JOIN tags st ON st.id = sqt.tag_id WHERE sqt.question_id = q.id AND st.name = ?)");
-    params.push(options.tag);
-  }
   const recent = recentUseClause(options.excludeRecentDays, ownerId);
   if (recent.sql) { clauses.push(recent.sql); params.push(...recent.params); }
   const query = options.query?.trim();
@@ -356,7 +411,7 @@ export async function searchApprovedQuestions(ownerId: string, options: Question
     const pattern = "spelling.value ->> 'pattern'";
     const matches = (fields: string[]) => fields.map(field => `${field} LIKE ${pattern} ESCAPE '\\'`).join(" OR ");
     const documentFields = matches(["d.name", "d.source_school", "d.source_exam_type"]);
-    const questionFields = matches(["q.stem", "q.answer", "q.analysis", "d.subject", "d.grade", "d.source_region", "d.source_textbook", "CAST(d.source_year AS TEXT)"]);
+    const questionFields = matches(["q.source_label", "q.stem", "q.answer", "q.analysis", "d.subject", documentSubjectSql(), "d.grade", "d.source_region", "d.source_textbook", "CAST(d.source_year AS TEXT)"]);
     const tagMatches = matches(["t.name"]);
     // The whole input is one alternative search. Each group in the split search
     // must match, but any spelling in that group is enough. Binding one JSON
@@ -369,7 +424,8 @@ export async function searchApprovedQuestions(ownerId: string, options: Question
         SELECT 1 FROM json_each(term.value) AS spelling WHERE ${documentFields}
         OR ((spelling.value ->> 'scope') = 'all' AND (${questionFields} OR EXISTS (
           SELECT 1 FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id=q.id AND ${tagMatches}
-        )))
+        ) OR EXISTS (SELECT 1 FROM question_parts p, json_each(p.tags_json) pt
+          WHERE p.question_id=q.id AND ${matches(["pt.value"])})))
       )
     ))`);
     params.push(JSON.stringify(terms));
@@ -403,14 +459,17 @@ export async function getBankData(ownerId: string, scope?: EducationScope) {
             0 AS papers
        FROM questions q JOIN documents d ON d.id = q.document_id WHERE d.owner_id = ?${filter.sql}`,
   ).get(...params) as { total: number; approved: number; withAssets: number; papers: number };
-  stats.papers = (sqlite.prepare(`SELECT COUNT(*) AS count FROM papers
-    WHERE owner_id = ?${scope ? " AND json_extract(settings_json, '$.subject') = ? AND json_extract(settings_json, '$.stage') = ?" : ""}`)
+  stats.papers = (sqlite.prepare(`SELECT COUNT(*) AS count FROM papers p
+    WHERE owner_id = ?${scope ? ` AND (${paperSubjectSql()}) = ? AND json_extract(settings_json, '$.stage') = ?` : ""}`)
     .get(...params) as { count: number }).count;
   const tags = sqlite.prepare(
     `SELECT DISTINCT t.name FROM tags t JOIN question_tags qt ON qt.tag_id = t.id
       JOIN questions q ON q.id = qt.question_id JOIN documents d ON d.id = q.document_id
-      WHERE d.owner_id = ?${filter.sql} AND q.status = 'approved' ORDER BY t.name`,
-  ).all(...params) as Array<{ name: string }>;
+      WHERE d.owner_id = ?${filter.sql} AND q.status = 'approved'
+      UNION SELECT pt.value AS name FROM question_parts p JOIN questions q ON q.id=p.question_id
+      JOIN documents d ON d.id=q.document_id, json_each(p.tags_json) pt
+      WHERE d.owner_id = ?${filter.sql} AND q.status='approved' ORDER BY name`,
+  ).all(...params, ...params) as Array<{ name: string }>;
   const sources = sqlite.prepare(
     `SELECT DISTINCT d.id, d.name, d.source_year AS year, d.source_exam_type AS examType,
             d.source_region AS region, d.source_textbook AS textbook, d.source_school AS school
@@ -423,7 +482,7 @@ export async function getBankData(ownerId: string, scope?: EducationScope) {
        FROM question_folders f
        LEFT JOIN questions q ON q.folder_id = f.id
        LEFT JOIN documents d ON d.id = q.document_id AND d.owner_id = f.owner_id${filter.sql}
-      WHERE f.owner_id = ?${scope ? ' AND f.subject = ? AND f.stage = ?' : ''} GROUP BY f.id ORDER BY f.name COLLATE NOCASE`,
+      WHERE f.owner_id = ?${scope ? ` AND (${documentSubjectSql("f")}) = ? AND f.stage = ?` : ''} GROUP BY f.id ORDER BY f.name COLLATE NOCASE`,
   ).all(...filter.params, ...params) as Array<{ id: string; parentId: string | null; name: string; questionCount: number; createdAt: string; updatedAt: string }>;
   const facets = {
     grades: sqlite.prepare(
@@ -442,9 +501,12 @@ export async function getBankData(ownerId: string, scope?: EducationScope) {
         WHERE d.owner_id = ?${filter.sql} AND q.status = 'approved' GROUP BY d.source_textbook ORDER BY count DESC, value LIMIT 30`,
     ).all(...params) as Array<{ value: string; count: number }>,
   };
-  const profileRow = sqlite.prepare(
-    "SELECT preferred_region AS region, preferred_textbook AS textbook, preferred_grades_json AS gradesJson FROM app_settings WHERE owner_id = ?",
-  ).get(ownerId) as { region: string | null; textbook: string | null; gradesJson: string } | undefined;
+  const gradeCounts = new Map<string, number>();
+  for (const { value, count } of facets.grades) {
+    const grade = canonicalEducationGrade(value) ?? value;
+    gradeCounts.set(grade, (gradeCounts.get(grade) ?? 0) + count);
+  }
+  facets.grades = Array.from(gradeCounts, ([value, count]) => ({ value, count }));
   return {
     ...result,
     stats,
@@ -452,11 +514,7 @@ export async function getBankData(ownerId: string, scope?: EducationScope) {
     sources,
     folders,
     facets,
-    profile: {
-      region: profileRow?.region ?? "全国",
-      textbook: profileRow?.textbook ?? "人教版",
-      grades: parseJson<string[]>(profileRow?.gradesJson ?? "[]", []),
-    },
+    profile: readTeacherProfile(sqlite, ownerId, scope),
   };
 }
 
@@ -500,7 +558,23 @@ export async function getDocuments(ownerId: string, documentIds?: string[]): Pro
 export async function getDocumentPage(ownerId: string, options: DocumentListOptions = {}): Promise<DocumentListResult> {
   await ensureDatabase();
   const { ids, ...metadata } = selectDocumentWindow(getSqlite(), ownerId, options);
-  return { ...metadata, documents: await getDocuments(ownerId, ids) };
+  const result: DocumentListResult = { ...metadata, documents: await getDocuments(ownerId, ids) };
+  if (!options.scope) return result;
+  // Cases outside the current dropdown are actionable from every scope. Do not
+  // include them in its counters or expose records whose source was removed.
+  const where = `d.owner_id = ? AND d.source_removed_at IS NULL AND TRIM(COALESCE(d.subject, '')) <> ''
+    AND (${documentSubjectSql()}) NOT IN (${placeholders(subjects.length)})`;
+  const total = getSqlite().prepare(`SELECT COUNT(*) FROM documents d WHERE ${where}`).pluck().get(ownerId, ...subjects) as number;
+  if (total) {
+    const pageSize = 20;
+    const totalPages = Math.ceil(total / pageSize);
+    const page = Math.max(1, Math.min(totalPages, Math.trunc(options.unclassifiedPage ?? 1) || 1));
+    const items = getSqlite().prepare(`SELECT d.id, d.name, d.subject, d.grade FROM documents d
+      WHERE ${where} ORDER BY d.created_at DESC, d.id LIMIT ? OFFSET ?`)
+      .all(ownerId, ...subjects, pageSize, (page - 1) * pageSize) as NonNullable<DocumentListResult["unclassified"]>["items"];
+    result.unclassified = { items, page, totalPages, total };
+  }
+  return result;
 }
 
 export type SavedPaper = {

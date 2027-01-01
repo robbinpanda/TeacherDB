@@ -1,3 +1,7 @@
+import { includeMaterialFigures } from "./material-figures.ts";
+import { collapseGeographyPanels } from "./geography-panels.ts";
+import { visualTags } from "./subject-topics.ts";
+import { missingContextIssues } from "./material-integrity.ts";
 import { normalizeStreamedQuestion } from "./document-extraction.ts";
 import { parseCandidateSelection, type PageAssetCandidate } from "./asset-review.ts";
 import { mapCandidateImageMarkers } from "./analysis-images.ts";
@@ -39,7 +43,7 @@ function transcriptionIssues(raw: Record<string, unknown>, pageCount: number): E
 }
 
 export function normalizeIsolatedQuestion(raw: Record<string, unknown>, input: {
-  candidates: PageAssetCandidate[]; pageCount: number; allowedTags: string[]; issues?: ExtractionIssue[];
+  candidates: PageAssetCandidate[]; pageCount: number; allowedTags: string[]; issues?: ExtractionIssue[]; previous?: Question; subject?: string;
 }): Question {
   const issues = [...(input.issues ?? []), ...transcriptionIssues(raw, input.pageCount)];
   const pages = Array.from({ length: input.pageCount }, (_, index) => index + 1);
@@ -87,7 +91,17 @@ export function normalizeIsolatedQuestion(raw: Record<string, unknown>, input: {
     question.needsHumanReview = true; question.status = "needs_attention";
   }
   question.missingImages = selection.missingImages;
-  question.extractionIssues = [...(question.extractionIssues ?? []), ...issues];
+  collapseGeographyPanels(question, raw, input.candidates, input.subject);
+  const contextIssues = [
+    ...includeMaterialFigures(question, raw.sharedMaterial, input.candidates, input.previous, raw.assets),
+    ...missingContextIssues(question, input.subject),
+  ];
+  question.tags = visualTags(question.tags, question.assets, new Set(input.allowedTags));
+  if (contextIssues.length) {
+    question.needsHumanReview = true;
+    question.status = "needs_attention";
+  }
+  question.extractionIssues = [...(question.extractionIssues ?? []), ...issues, ...contextIssues];
   return question;
 }
 

@@ -36,13 +36,19 @@ import {
   X,
 } from "lucide-react";
 import {
+  canonicalEducationGrade,
   chinaRegions,
   gradesByStage,
+  subjects,
   textbookEditions,
   stageLabel,
 } from "../lib/education-taxonomy";
 import type { BankFacet, QuestionFolder, QuestionType, QuestionWithSource, TeacherProfile, VariationReview } from "../lib/types";
 import type { ValidatedVariation } from "../lib/question-variations";
+import { materialGroupKey } from "../lib/material-groups";
+import { splitSharedMaterial } from "../lib/shared-material";
+import { visibleMaterial } from "../lib/material-supplement";
+import { partSpans } from "../lib/question-parts";
 import { typeLabels } from "../lib/question-labels";
 import { moveOrderedItem } from "../lib/ordered-selection";
 import { stripLeadingQuestionNumber } from "../lib/question-text.js";
@@ -54,6 +60,7 @@ import { MathText } from "./MathText";
 import { useEducationScope } from "./AppShell";
 
 type BankStats = { total: number; approved: number; withAssets: number; papers: number };
+type SubjectChoice = { from: string; to: string };
 type Pagination = { page: number; pageSize: number; total: number; pageCount: number };
 type SourceFacet = {
   id: string;
@@ -148,7 +155,12 @@ export function QuestionBank({
   const [selectedQuestions, setSelectedQuestions] = useState<QuestionWithSource[]>([]);
   const [basketOpen, setBasketOpen] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, true>>({});
-  const [activeTag, setActiveTag] = useState("全部");
+  const [activeTags, setActiveTags] = useState<string[]>([]);
+  const [groupPending, setGroupPending] = useState("");
+  function toggleTag(tag: string) {
+    setActiveTags(current => current.includes(tag) ? current.filter(t => t !== tag) : [...current, tag]);
+    setPage(1);
+  }
   const [source, setSource] = useState(requestedDocumentId ?? "全部");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -166,6 +178,7 @@ export function QuestionBank({
   const [notice, setNotice] = useState("");
   const [operationError, setOperationError] = useState("");
   const [importing, setImporting] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{ file: File; mappings: SubjectChoice[] } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [profile, setProfile] = useState(initialProfile);
@@ -195,7 +208,7 @@ export function QuestionBank({
   const [variationError, setVariationError] = useState("");
 
   // Clear immediately on scope changes, before stale results can be selected.
-  const selectionScope = JSON.stringify([library, query, type, activeTag, source, page, selection, stage, subject, gradeFilter, regionFilter, textbookFilter, originFilter, yearFilter, schoolFilter, examFilter]);
+  const selectionScope = JSON.stringify([library, query, type, activeTags, source, page, selection, stage, subject, gradeFilter, regionFilter, textbookFilter, originFilter, yearFilter, schoolFilter, examFilter, excludeRecentDays]);
   const [previousScope, setPreviousScope] = useState(selectionScope);
   if (previousScope !== selectionScope) {
     setPreviousScope(selectionScope);
@@ -210,7 +223,7 @@ export function QuestionBank({
   const schools = [...new Set(bankSources.flatMap(item => item.school ? [item.school] : []))];
   const exams = [...new Set(bankSources.flatMap(item => item.examType ? [item.examType] : []))];
   const textbookOptions = useMemo(() => {
-    const options = textbookEditions(subject, stage);
+    const options = ["", ...textbookEditions(subject, stage)];
     return options.includes(profileDraft.textbook) ? options : [profileDraft.textbook, ...options];
   }, [profileDraft.textbook, stage, subject]);
 
@@ -224,7 +237,7 @@ export function QuestionBank({
         if (excludeRecentDays) params.set("excludeRecentDays", excludeRecentDays);
         if (query.trim()) params.set("q", query.trim());
         if (type !== "all") params.set("type", type);
-        if (activeTag !== "全部") params.set("tag", activeTag);
+        activeTags.forEach(tag => params.append("tag", tag));
         if (source !== "全部") params.set("documentId", source);
         if (gradeFilter) params.set("grade", gradeFilter);
         if (regionFilter) params.set("region", regionFilter);
@@ -252,7 +265,7 @@ export function QuestionBank({
       }
     }, 220);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [excludeRecentDays, activeTag, page, query, refreshKey, selection, source, stage, subject, type, requestedDocumentId, gradeFilter, regionFilter, textbookFilter, originFilter, yearFilter, schoolFilter, examFilter, library]);
+  }, [excludeRecentDays, activeTags, page, query, refreshKey, selection, source, stage, subject, type, requestedDocumentId, gradeFilter, regionFilter, textbookFilter, originFilter, yearFilter, schoolFilter, examFilter, library]);
 
   useEffect(() => {
     if (!variationTarget) return;
@@ -305,6 +318,26 @@ export function QuestionBank({
       : [...items, ...questions.filter((question) => !items.some((item) => item.id === question.id))]);
   }
 
+  async function addMaterialGroup(question: QuestionWithSource) {
+    const key = materialGroupKey(question);
+    if (!key || groupPending) return;
+    setGroupPending(question.id);
+    try {
+      const members: QuestionWithSource[] = [];
+      for (let page = 1; ; page++) {
+        const params = new URLSearchParams({ subject, stage, documentId: question.source.documentId, pageSize: "100", page: String(page) });
+        const response = await fetch("/api/questions?" + params, { cache: "no-store" });
+        if (!response.ok) throw new Error("读取材料组失败，请重试");
+        const data = await response.json() as { questions: QuestionWithSource[]; pagination: { pageCount: number } };
+        members.push(...data.questions.filter(q => materialGroupKey(q) === key));
+        if (page >= data.pagination.pageCount) break;
+      }
+      if (!members.length) throw new Error("没有找到已入库的同组题，请刷新题库");
+      if (basket.add(members.sort((a, b) => Number(a.number) - Number(b.number)))) setNotice(`同材料已入库的 ${members.length} 题已在选题篮中`);
+    } catch (error) { setNotice(error instanceof Error ? error.message : "无法读取材料组"); }
+    finally { setGroupPending(""); }
+  }
+
   function addToBasket(incoming: QuestionWithSource[]) {
     if (basket.add(incoming)) {
       setNotice(`已加入选题篮，可继续筛选选题`);
@@ -337,7 +370,7 @@ export function QuestionBank({
     setYearFilter(""); setSchoolFilter(""); setExamFilter("");
     setQuery("");
     setType("all");
-    setActiveTag("全部");
+    setActiveTags([]);
     setSource("全部");
     setPage(1);
   }
@@ -434,18 +467,30 @@ export function QuestionBank({
     finally { setMoving(false); }
   }
 
-  async function importPackage(file: File) {
+  async function importPackage(file: File, mappings?: SubjectChoice[]) {
+    setLibrary("personal");
     setImporting(true);
     setOperationError("");
     setNotice("");
     try {
       const form = new FormData();
       form.set("file", file);
+      if (mappings) form.set("subjectMappings", JSON.stringify(mappings));
       const response = await fetch("/api/imports/questions", { method: "POST", body: form });
-      const result = await response.json().catch(() => ({})) as { imported?: number; rootFolderName?: string; error?: string };
+      const result = await response.json().catch(() => ({})) as {
+        imported?: number; rootFolderName?: string; rootFolderId?: string | null; destinations?: string[];
+        error?: string; code?: string; unknownSubjects?: string[];
+      };
+      if (response.status === 422 && result.code === "unknown_subjects" && result.unknownSubjects?.length) {
+        setPendingImport({ file, mappings: result.unknownSubjects.map(from => ({ from, to: "" })) });
+        return;
+      }
       if (!response.ok) throw new Error(result.error ?? "共享包导入失败");
-      setNotice(`已导入 ${result.imported ?? 0} 道题，保存在“${result.rootFolderName ?? "导入题库"}”`);
-      window.setTimeout(() => window.location.reload(), 650);
+      setPendingImport(null);
+      const hint = result.rootFolderId === null && result.destinations?.length
+        ? "。请切换教学范围查看" + result.destinations.join("、") : "";
+      setNotice(`已导入 ${result.imported ?? 0} 道题，保存在“${result.rootFolderName ?? "导入题库"}”${hint}`);
+      if (!hint) window.setTimeout(() => window.location.reload(), 650);
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : "共享包导入失败");
     } finally {
@@ -458,7 +503,7 @@ export function QuestionBank({
     setSavingProfile(true);
     setOperationError("");
     try {
-      const response = await fetch("/api/teacher-profile", {
+      const response = await fetch(`/api/teacher-profile?${new URLSearchParams({ subject, stage })}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(profileDraft),
@@ -578,7 +623,7 @@ export function QuestionBank({
         ? items.map((item) => item.value === value ? { ...item, count: item.count + accepted } : item)
         : [...items, { value, count: accepted }];
       setBankFacets((current) => ({
-        grades: incrementFacet(current.grades, target.source.grade || "未设置年级"),
+        grades: incrementFacet(current.grades, canonicalEducationGrade(target.source.grade) ?? (target.source.grade || "未设置年级")),
         regions: incrementFacet(current.regions, target.source.region || "未设置地区"),
         textbooks: incrementFacet(current.textbooks, target.source.textbook || "未设置教材"),
       }));
@@ -647,10 +692,10 @@ export function QuestionBank({
 
   const orderedSelectedIds = selected.map((question) => question.id);
   const basketHref = "/papers/new?ids=" + encodeURIComponent(basket.items.map(question => question.id).join(","));
-  const basketExportIds = "?ids=" + encodeURIComponent(basket.items.map(question => question.id).join(",")) + "&";
-  const exportIds = selected.length ? "?ids=" + encodeURIComponent(orderedSelectedIds.join(",")) + "&" : "?";
+  const basketExportIds = "?" + new URLSearchParams({ subject, stage, ids: basket.items.map(question => question.id).join(",") }) + "&";
+  const exportIds = "?" + new URLSearchParams({ subject, stage, ...(selected.length ? { ids: orderedSelectedIds.join(",") } : {}) }) + "&";
   const allPageSelected = questions.length > 0 && questions.every((question) => selectedIds.has(question.id));
-  const activeFilterCount = Number(Boolean(excludeRecentDays)) + Number(Boolean(query.trim())) + Number(type !== "all") + Number(activeTag !== "全部") + Number(source !== "全部") + Number(!!gradeFilter) + Number(!!regionFilter) + Number(!!textbookFilter) + Number(!!originFilter) + Number(!!yearFilter) + Number(!!schoolFilter) + Number(!!examFilter);
+  const activeFilterCount = Number(Boolean(excludeRecentDays)) + Number(Boolean(query.trim())) + Number(type !== "all") + activeTags.length + Number(source !== "全部") + Number(!!gradeFilter) + Number(!!regionFilter) + Number(!!textbookFilter) + Number(!!originFilter) + Number(!!yearFilter) + Number(!!schoolFilter) + Number(!!examFilter);
   const smartLabel = selection.kind === "grade" ? ["按年级", selection.value]
     : selection.kind === "region" ? ["按地区", selection.value]
       : selection.kind === "textbook" ? ["按教材", selection.value]
@@ -667,15 +712,38 @@ export function QuestionBank({
         </div>
         <div className="bank-header-actions"><Link className="btn btn-primary" href="/?import=1">导入试卷题目</Link>
           <input ref={importInput} type="file" accept=".jianti" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void importPackage(file); }} />
-          <button type="button" className="btn" disabled={importing} onClick={() => importInput.current?.click()}>{importing ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />} 导入共享包</button>
-          <details className="export-menu"><summary className="btn"><Download size={15} /> 导出 <ChevronDown size={13} /></summary><div>
+          <button type="button" className="btn" disabled={importing || !!pendingImport} onClick={() => importInput.current?.click()}>{importing ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />} 导入共享包</button>
+          {library === "personal" && <details className="export-menu"><summary className="btn"><Download size={15} /> 导出 <ChevronDown size={13} /></summary><div>
             <a href={`/api/exports/questions${exportIds}format=package`}><PackageOpen size={13} /> 拣题共享包</a>
             <a href={`/api/exports/questions${exportIds}format=markdown`}>Markdown</a>
             <a href={`/api/exports/questions${exportIds}format=json`}>JSON</a>
             <small>{selected.length ? `仅导出已选 ${selected.length} 道题` : "导出当前教学范围内的全部题目"}</small>
-          </div></details>
+          </div></details>}
         </div>
       </header>
+
+      {pendingImport && <form className="card variation-form" aria-labelledby="import-subject-title"
+        style={{ marginBottom: 18, overflowWrap: "anywhere" }}
+        onSubmit={event => { event.preventDefault(); void importPackage(pendingImport.file, pendingImport.mappings); }}>
+        <div className="wide" aria-live="polite">
+          <strong id="import-subject-title">确认共享包学科</strong>
+          <p>“{pendingImport.file.name}”尚未导入。请为下列学科选择题库中的对应学科。同名学科统一归类，原年级和其他学科保持不变。</p>
+        </div>
+        {pendingImport.mappings.map(({ from, to }) => <label key={from}>
+          <b>{from}</b>
+          <select required disabled={importing} value={to} style={{ fontSize: 14 }} onChange={event => {
+            const value = event.target.value;
+            setPendingImport({ ...pendingImport, mappings: pendingImport.mappings.map(item => item.from === from ? { from, to: value } : item) });
+          }}>
+            <option value="">请选择对应学科</option>
+            {subjects.map(name => <option key={name}>{name}</option>)}
+          </select>
+        </label>)}
+        <div className="wide bank-header-actions">
+          <button type="button" className="btn" disabled={importing} onClick={() => { setPendingImport(null); setOperationError(""); }}>取消导入</button>
+          <button type="submit" className="btn btn-primary" disabled={importing || pendingImport.mappings.some(item => !item.to)}>确认并导入</button>
+        </div>
+      </form>}
 
       <div className="bank-tabbar">
         <div className="resource-tabs" role="tablist" aria-label="题库范围"><button role="tab" aria-selected={library === "platform"} onClick={() => setLibrary("platform")}>基础题库</button><button role="tab" aria-selected={library === "personal"} onClick={() => setLibrary("personal")}>我的题库</button>{library === "personal" && <button className="resource-folder-toggle" aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}><Folder size={15} /> 文件夹管理</button>}</div>
@@ -692,7 +760,7 @@ export function QuestionBank({
 
       <div className="bank-explorer card with-knowledge">
         <div className="bank-browse-pane">
-          <KnowledgeFilter tags={availableTags} value={activeTag} onChange={tag => { setActiveTag(tag); setPage(1); }} />
+          <KnowledgeFilter tags={availableTags} value={activeTags} onChange={toggleTag} onClear={() => { setActiveTags([]); setPage(1); }} />
         {foldersOpen && <aside className="bank-folder-pane" aria-label="题库文件夹">
           <div className="folder-pane-heading"><strong>个人文件夹</strong><button type="button" title="新建文件夹" onClick={() => void createFolder()}><FolderPlus size={15} /></button></div>
           <nav className="bank-quick-links">
@@ -703,10 +771,10 @@ export function QuestionBank({
             <section className="folder-section"><div><span>我的文件夹</span><button type="button" onClick={() => void createFolder()}><FolderPlus size={12} /> 新建</button></div>{bankFolders.length ? renderFolders(null) : <p>新建文件夹，把常用题目按备课习惯归档。</p>}</section>
           </div>
           <section className={`teacher-profile-card${profileOpen ? " editing" : ""}`}>
-            <button type="button" className="teacher-profile-summary" onClick={() => setProfileOpen((value) => !value)}><span><Sparkles size={14} /></span><div><strong>我的教学画像</strong><small>{profile.region} · {profile.textbook}{profile.grades.length ? ` · ${profile.grades.join("、")}` : ""}</small></div><ChevronDown size={13} /></button>
+            <button type="button" className="teacher-profile-summary" onClick={() => setProfileOpen((value) => !value)}><span><Sparkles size={14} /></span><div><strong>我的教学画像</strong><small>{profile.region} · {profile.textbook || "未设置教材"}{profile.grades.length ? ` · ${profile.grades.join("、")}` : ""}</small></div><ChevronDown size={13} /></button>
             {profileOpen && <div className="teacher-profile-form">
               <label><span>地区</span><select value={profileDraft.region} onChange={(event) => setProfileDraft((value) => ({ ...value, region: event.target.value }))}>{chinaRegions.map((region) => <option key={region}>{region}</option>)}</select></label>
-              <label><span>教材版本</span><select value={profileDraft.textbook} onChange={(event) => setProfileDraft((value) => ({ ...value, textbook: event.target.value }))}>{textbookOptions.map((edition) => <option key={edition}>{edition}</option>)}</select></label>
+              <label><span>教材版本</span><select value={profileDraft.textbook} onChange={(event) => setProfileDraft((value) => ({ ...value, textbook: event.target.value }))}>{textbookOptions.map((edition) => <option key={edition} value={edition}>{edition || "未设置"}</option>)}</select></label>
               <div className="profile-grade-picker"><span>当前任教年级</span><div>{gradesByStage[stage].map((grade) => { const checked = profileDraft.grades.includes(grade); return <button type="button" key={grade} className={checked ? "active" : ""} onClick={() => setProfileDraft((value) => ({ ...value, grades: checked ? value.grades.filter((item) => item !== grade) : [...value.grades, grade] }))}>{checked && <Check size={10} />}{grade}</button>; })}</div></div>
               <button type="button" className="btn btn-primary profile-save" disabled={savingProfile} onClick={() => void saveProfile()}><Save size={12} /> {savingProfile ? "保存中…" : "保存画像"}</button>
             </div>}
@@ -738,7 +806,7 @@ export function QuestionBank({
             {activeFilterCount > 0 && <div className="bank-applied-filters" aria-label="已应用筛选"><span>当前条件</span>{[
               { label: excludeRecentDays && `排除近 ${excludeRecentDays} 天用题`, clear: () => setExcludeRecentDays("") },
               { label: query.trim(), clear: () => setQuery("") }, { label: type !== "all" ? typeLabels[type] : "", clear: () => setType("all") },
-              { label: activeTag !== "全部" ? activeTag : "", clear: () => setActiveTag("全部") }, { label: source !== "全部" ? bankSources.find(s => s.id === source)?.name ?? "指定来源试卷" : "", clear: () => setSource("全部") },
+              ...activeTags.map(tag => ({ label: tag, clear: () => toggleTag(tag) })), { label: source !== "全部" ? bankSources.find(s => s.id === source)?.name ?? "指定来源试卷" : "", clear: () => setSource("全部") },
               { label: gradeFilter, clear: () => setGradeFilter("") }, { label: regionFilter, clear: () => setRegionFilter("") }, { label: textbookFilter, clear: () => setTextbookFilter("") },
               { label: yearFilter, clear: () => setYearFilter("") }, { label: schoolFilter, clear: () => setSchoolFilter("") }, { label: examFilter, clear: () => setExamFilter("") },
               { label: originFilter === "uploaded" ? "上传原卷识别" : originFilter === "imported" ? "共享包导入副本" : originFilter === "generated" ? "AI 变式" : "", clear: () => setOriginFilter("") },
@@ -764,6 +832,8 @@ export function QuestionBank({
                 const inBasket = basketIds.has(question.id);
                 const expanded = question.id in expandedIds;
                 const sourceLabel = [question.source.year, question.source.school || question.source.region, question.source.examType].filter(Boolean).join(" · ") || question.source.documentName;
+                const material = splitSharedMaterial(question.stem);
+                const spans = question.parts?.length ? partSpans(question.stem) : [];
                 const used = question.lastUsed;
                 const usageLabel = used ? [used.paperTitle, used.className, new Date(used.usedAt).toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai" })].filter(Boolean).join(" · ") : undefined;
                 return <article key={question.id} className={`question-card ${checked ? "selected " : ""}${expanded ? "expanded" : ""}`}>
@@ -773,19 +843,28 @@ export function QuestionBank({
                       <span className="pill gray">{typeLabels[question.type]}</span>
                       <span className="question-grade">{question.source.grade} · {question.source.subject}</span>
                       <button type="button" className="question-source-link" title={question.source.documentName} aria-label={"按来源筛选：" + question.source.documentName} onClick={() => { setSource(question.source.documentId); setPage(1); }}>{sourceLabel}</button>
-                      <span className="source-question-number">原题号 {question.number}</span>
+                      <span className="source-question-number">原题号 {question.sourceLabel || question.number}</span>
+                      {materialGroupKey(question) && <button type="button" disabled={!basket.ready || !!groupPending} className="question-tag group-add" onClick={() => void addMaterialGroup(question)}>{groupPending === question.id ? "读取中…" : "整组加入选题篮"}</button>}
                       {isVariationQuestion(question) && <span className="variation-badge"><WandSparkles size={11} /> AI 变式</span>}
                       {question.variationReview?.mode === "multi_agent" && <span className={"variation-review-badge " + question.variationReview.status}><Check size={10} /> {question.variationReview.status === "revised" ? "审校后修订" : "双 Agent 审校"}</span>}
                       {question.variationReview?.mode === "rules" && <span className="variation-review-badge rules"><Check size={10} /> 规则校验</span>}
                       {question.source.origin === "imported" && <span className="shared-badge"><PackageOpen size={11} /> 共享包</span>}
                       {question.assets.length > 0 && <span className="has-image"><ImageIcon size={12} /> 含图</span>}
-                      {question.tags.slice(0, 3).map(tag => <button type="button" className="question-tag" key={tag} onClick={() => { setActiveTag(tag); setPage(1); }}>{tag}</button>)}
-                      {question.tags.length > 3 && <span className="question-tag" title={question.tags.slice(3).join("、")}>+{question.tags.length - 3}</span>}
+                      {(expanded ? question.tags : question.tags.slice(0, 3)).map(tag => <button type="button" className="question-tag" key={tag} onClick={() => toggleTag(tag)}>{tag}</button>)}
+                      {!expanded && question.tags.length > 3 && <span className="question-tag" title={question.tags.slice(3).join("、")}>+{question.tags.length - 3}</span>}
                       {used && <Link className="question-usage" href={"/papers/" + encodeURIComponent(used.paperId)} title={usageLabel} aria-label={"上次用于 " + usageLabel}><History size={12} />已用</Link>}
                     </div>
                     <button type="button" className="question-stem" onClick={() => toggleExpanded(question.id)} aria-expanded={expanded}>
-                      <span className="question-stem-text"><MathText text={stripLeadingQuestionNumber(question.stem, question.number)} /></span>
+                      <span className="question-stem-text">{material && !expanded && <b>共用材料 · </b>}{material && expanded && <span className="bank-material"><MathText text={visibleMaterial(material.text)} /></span>}<MathText text={material?.child ?? stripLeadingQuestionNumber(question.stem, question.number)} /></span>
                     </button>
+                    {!!question.parts?.length && <details className="bank-parts" open={activeTags.some(tag => question.parts?.some(p => p.tags.includes(tag))) || undefined}>
+                      <summary>{question.parts.length} 个小问 · 查看题型和标签</summary>
+                      {question.parts.map((part, index) => <div key={part.key} data-match={activeTags.length > 0 && activeTags.every(tag => question.tags.includes(tag) || part.tags.includes(tag)) && (type === "all" || part.type === type)}>
+                        <strong>{spans[index]?.label ?? part.key} {typeLabels[part.type]}</strong>
+                        {part.tags.map(tag => <button className="question-tag" type="button" key={tag} onClick={() => toggleTag(tag)}>{tag}</button>)}
+                        <div><MathText text={spans[index]?.text ?? ""} /></div>
+                      </div>)}
+                    </details>}
                   </div>
                   <div className="question-actions" role="group" aria-label="题目操作">
                     {!isVariationQuestion(question) && !question.needsHumanReview

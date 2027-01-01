@@ -1,4 +1,6 @@
 import path from "node:path";
+import { readPdfFigurePage, type PdfFigurePage } from "./pdf-figure-boxes.ts";
+import { collectPrintedSections, printedPageRows, type PrintedSectionInventory } from "./printed-sections.ts";
 export type SourceTextRow = { page: number; text: string };
 export type SourceQuestionInventory = {
   source: "pdf-text-corroborated";
@@ -31,17 +33,21 @@ export function corroborateSourceQuestionInventory(rows: SourceTextRow[], pageCo
   return { source: "pdf-text-corroborated", questionCount: questions.length, questions, answers };
 }
 
-export async function readSourceQuestionInventory(bytes: Uint8Array, pageCount: number) {
-  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+export async function readSourceQuestionInventory(bytes: Uint8Array, pageCount: number,
+  onFigurePage?: (pageNumber: number, page: PdfFigurePage) => void,
+  onSections?: (sections: PrintedSectionInventory) => void) {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const resources = (folder: string) => path.resolve("node_modules", "pdfjs-dist", folder).replace(/\\/g, "/") + "/";
-  const task = getDocument({ data: Uint8Array.from(bytes), useSystemFonts: true,
+  const task = pdfjs.getDocument({ data: Uint8Array.from(bytes), useSystemFonts: true,
     cMapUrl: resources("cmaps"), cMapPacked: true, standardFontDataUrl: resources("standard_fonts"), wasmUrl: resources("wasm") });
   try {
     const document = await task.promise;
     if (document.numPages !== pageCount) return null;
     const rows: SourceTextRow[] = [];
+    let sectionRows: ReturnType<typeof printedPageRows> | undefined = onSections ? [] : undefined;
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
       const page = await document.getPage(pageNumber);
+      if (page.rotate) sectionRows = undefined;
       const content = await page.getTextContent();
       const lines = new Map<number, Array<{ x: number; text: string }>>();
       for (const item of content.items) {
@@ -51,9 +57,25 @@ export async function readSourceQuestionInventory(bytes: Uint8Array, pageCount: 
         line.push({ x: item.transform[4], text: item.str });
         lines.set(y, line);
       }
-      rows.push(...Array.from(lines).sort(([left], [right]) => right - left)
-        .map(([, line]) => ({ page: pageNumber, text: line.sort((left, right) => left.x - right.x).map(item => item.text).join("") })));
+      const ordered = Array.from(lines).sort(([left], [right]) => right - left);
+      rows.push(...ordered.map(([, line]) => ({ page: pageNumber, text: line.sort((left, right) => left.x - right.x).map(item => item.text).join("") })));
+      if (sectionRows) sectionRows.push(...printedPageRows(pageNumber, ordered));
+      if (onFigurePage) {
+        try {
+          await onFigurePage(pageNumber, await readPdfFigurePage(page, pdfjs));
+        } catch {
+          // A broken image stream or optional consumer must not invalidate text evidence.
+        }
+      }
       page.cleanup();
+    }
+    if (onSections && sectionRows) {
+      try {
+        const sections = collectPrintedSections(sectionRows, pageCount);
+        if (sections) await onSections(sections);
+      } catch {
+        // Optional printed labels must never replace or invalidate corroborated text.
+      }
     }
     return corroborateSourceQuestionInventory(rows, pageCount);
   } finally { await task.destroy(); }

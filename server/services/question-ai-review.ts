@@ -1,3 +1,4 @@
+import { readParts } from "../../db/question-parts";
 import { getSqlite, sqliteTransaction } from "../../db";
 import { contentTypeForKey, getFile } from "../../lib/file-storage";
 import sharp from "sharp";
@@ -11,7 +12,7 @@ export function loadQuestionForAiReview(ownerId: string, questionId: string) {
   const sqlite = getSqlite();
   const row = sqlite.prepare(`SELECT q.*, d.page_count AS pageCount, d.source_removed_at AS sourceRemovedAt,
     d.id AS documentId FROM questions q JOIN documents d ON d.id=q.document_id WHERE q.id=? AND d.owner_id=?`)
-    .get(questionId, ownerId) as { id: string; number: string; type: Question["type"]; stem: string; answer: string; analysis: string;
+    .get(questionId, ownerId) as { id: string; updated_at: string; number: string; source_label: string | null; type: Question["type"]; stem: string; answer: string; analysis: string;
       options_json: string; page_number: number; bbox_json: string; status: Question["status"]; needs_human_review: number;
       ai_review_json: string | null; extraction_issues_json: string; missing_images_json: string;
       pageCount: number; sourceRemovedAt: string | null; documentId: string } | undefined;
@@ -19,8 +20,9 @@ export function loadQuestionForAiReview(ownerId: string, questionId: string) {
   const assets = sqlite.prepare(`SELECT a.id, a.kind, a.role, a.label, a.crop_key AS cropKey, a.bbox_json AS bboxJson,
     COALESCE(p.page_number,?) AS page FROM question_assets a LEFT JOIN pages p ON p.id=a.page_id
     WHERE a.question_id=? ORDER BY a.position, a.created_at, a.id`).all(row.page_number, questionId) as Array<Omit<QuestionAsset, "bbox"> & { bboxJson: string }>;
-  const question: Question = { id: row.id, number: row.number, type: row.type, stem: row.stem, answer: row.answer, analysis: row.analysis,
-    options: JSON.parse(row.options_json || "[]"), page: row.page_number, bbox: JSON.parse(row.bbox_json), regions: [], tags: [], confidence: 0,
+  const question: Question = { id: row.id, updatedAt: row.updated_at, number: row.number, type: row.type, stem: row.stem, answer: row.answer, analysis: row.analysis,
+    options: JSON.parse(row.options_json || "[]"), page: row.page_number, bbox: JSON.parse(row.bbox_json), regions: [], sourceLabel: row.source_label ?? undefined, parts: readParts(sqlite, [questionId]).get(questionId),
+    tags: sqlite.prepare("SELECT t.name FROM tags t JOIN question_tags qt ON qt.tag_id=t.id WHERE qt.question_id=?").pluck().all(questionId) as string[], confidence: 0,
     status: row.status, needsHumanReview: row.needs_human_review !== 0, assets: assets.map(({ bboxJson, ...asset }) => ({ ...asset, bbox: JSON.parse(bboxJson) })),
     aiReview: row.ai_review_json ? JSON.parse(row.ai_review_json) : null,
     extractionIssues: JSON.parse(row.extraction_issues_json), missingImages: JSON.parse(row.missing_images_json) };

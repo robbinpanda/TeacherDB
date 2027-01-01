@@ -30,6 +30,7 @@ export function Workbench({ initialPage, initialGroup = "all", importOpen = fals
   const [documents, setDocuments] = useState(initialPage.documents);
   const [metadata, setMetadata] = useState(initialPage);
   const [page, setPage] = useState(1);
+  const [unclassifiedPage, setUnclassifiedPage] = useState(1);
   const [activeGroup, setActiveGroup] = useState<DocumentGroup>(initialGroup);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<DocumentSort>("newest");
@@ -104,7 +105,7 @@ export function Workbench({ initialPage, initialGroup = "all", importOpen = fals
       inFlight = true;
       const version = listVersionRef.current;
       try {
-        const response = await fetch(`/api/documents?${new URLSearchParams({ page: String(page), pageSize: "50", group: activeGroup, search, sort })}`, { cache: "no-store", signal: controller.signal });
+        const response = await fetch(`/api/documents?${new URLSearchParams({ page: String(page), pageSize: "50", group: activeGroup, search, sort, unclassifiedPage: String(unclassifiedPage) })}`, { cache: "no-store", signal: controller.signal });
         const result = await response.json().catch(() => ({})) as DocumentListResult & { error?: string };
         if (!response.ok || !result.documents) throw new Error(result.error ?? "无法更新试卷状态");
         if (!cancelled && version === listVersionRef.current) {
@@ -130,7 +131,7 @@ export function Workbench({ initialPage, initialGroup = "all", importOpen = fals
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [initialPage, page, activeGroup, search, sort]);
+  }, [initialPage, page, activeGroup, search, sort, unclassifiedPage]);
 
   async function controlQueue(action: "pause" | "resume") {
     setQueueBusy(true);
@@ -343,7 +344,8 @@ export function Workbench({ initialPage, initialGroup = "all", importOpen = fals
   const nextReview = documents.find(document => document.status === "reviewing" && document.approvedCount < document.questionCount)
     ?? documents.find(document => document.status === "reviewing");
   const busy = Boolean(batchAction || deletingMode);
-  const isEmptyLibrary = metadata.counts.all === 0 && metadata.stats.approvedQuestions === 0 && !search.trim() && activeGroup === "all" && !listError;
+  const unclassified = metadata.unclassified;
+  const isEmptyLibrary = !unclassified && metadata.counts.all === 0 && metadata.stats.approvedQuestions === 0 && !search.trim() && activeGroup === "all" && !listError;
 
   return <div className="workbench">
     <header className="wb-header">
@@ -356,6 +358,18 @@ export function Workbench({ initialPage, initialGroup = "all", importOpen = fals
         <UploadWorkbench open={importDialogOpen} onOpenChange={setImportDialogOpen} />
       </div>
     </header>
+    {unclassified && <details className="wb-unclassified">
+      <summary>待归类试卷（{unclassified.total} 份）</summary>
+      <p>这些试卷的原学科不在当前列表中。打开试卷并在详情里选择学科，保存后即可在对应题库查找。</p>
+      <ul>{unclassified.items.map(item => <li key={item.id}>
+        <Link href={`/review/${encodeURIComponent(item.id)}`}>{item.name} · {item.subject}{item.grade && ` · ${item.grade}`}</Link>
+      </li>)}</ul>
+      {unclassified.totalPages > 1 && <div className="wb-pagination">
+        <button type="button" className="wb-button" disabled={unclassified.page === 1} onClick={() => setUnclassifiedPage(unclassified.page - 1)}>上一页</button>
+        <span>第 {unclassified.page} / {unclassified.totalPages} 页</span>
+        <button type="button" className="wb-button" disabled={unclassified.page === unclassified.totalPages} onClick={() => setUnclassifiedPage(unclassified.page + 1)}>下一页</button>
+      </div>}
+    </details>}
     {isEmptyLibrary && <section className="wb-welcome" aria-labelledby="welcome-title">
       <span className="wb-welcome-icon"><UploadCloud size={28} aria-hidden="true" /></span>
       <p className="wb-welcome-eyebrow">从一份试卷开始</p>

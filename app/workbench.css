@@ -301,6 +301,11 @@
 .shell-ui :is(a, button, input, select, summary):focus-visible { outline: 2px solid #43876b; outline-offset: 3px; }
 .shell-ui .sidebar :is(a, button):focus-visible { outline-color: #daebbc; }
 
+.wb-unclassified { padding: 14px 20px; border: 1px solid var(--line); border-radius: 12px; background: white; font-size: 14px; }
+.wb-unclassified summary { cursor: pointer; font-weight: 600; }
+.wb-unclassified p { color: var(--muted); }
+.wb-unclassified ul { padding-left: 20px; margin-bottom: 0; }
+.wb-unclassified a { color: var(--green); text-decoration: underline; line-height: 2; overflow-wrap: anywhere; }
 .wb-welcome { padding: 40px 32px 28px; border: 1px solid var(--line); border-radius: 14px; background: white; text-align: center; }
 .wb-welcome-icon { display: inline-flex; padding: 16px; border-radius: 16px; background: #edf5f0; color: var(--green); }
 .wb-welcome-eyebrow { margin: 18px 0 8px; font-size: 13px; font-weight: 600; color: var(--green); }

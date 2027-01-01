@@ -1,3 +1,4 @@
+import { noStructureIssuesSql } from "./structure-review";
 import type Database from "better-sqlite3";
 import { getSqlite, sqliteTransaction } from "../db";
 import { ensureDatabase } from "../db/bootstrap";
@@ -8,7 +9,7 @@ export function clearDocumentReviewRequirements(sqlite: Database.Database, docum
   sqlite.prepare(`UPDATE questions SET needs_human_review=0, status='pending', updated_at=?,
     ai_review_json=CASE WHEN json_valid(ai_review_json) AND json_extract(ai_review_json, '$.status')='pending'
       THEN json_set(ai_review_json, '$.status', 'stale') ELSE ai_review_json END
-    WHERE document_id=? AND status<>'approved'`).run(timestamp, documentId);
+    WHERE document_id=? AND status<>'approved' AND ${noStructureIssuesSql}`).run(timestamp, documentId);
 }
 
 // Callers of this synchronous read have already initialized the database.

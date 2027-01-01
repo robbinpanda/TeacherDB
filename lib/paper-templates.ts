@@ -1,4 +1,6 @@
-import type { EducationStage } from "./education-taxonomy";
+import { materialGroups } from "./material-groups.ts";
+import { teachingSectionIndex } from "./subject-papers.ts";
+import { canonicalEducationSubject, isEducationStage, stageFromGrade, type EducationStage } from "./education-taxonomy.ts";
 import type { QuestionType, QuestionWithSource } from "./types";
 
 export type PaperTemplateSection = {
@@ -11,6 +13,7 @@ export type PaperTemplateSection = {
 };
 
 export type PaperTemplateConfig = {
+  byTeachingTask?: boolean;
   notice: string;
   infoFields: string[];
   compact: boolean;
@@ -98,6 +101,7 @@ export type PaperSettings = {
   subject: string;
   stage: EducationStage;
   showAnswers: boolean;
+  partSelections?: Record<string, string[]>;
   answerSpaces: Record<string, number>;
   assetLayouts: Record<string, PaperAssetLayout>;
   sections: PaperSection[];
@@ -262,14 +266,24 @@ export const presetPaperTemplates: PaperTemplate[] = [
 ];
 
 export function sectionsFromTemplate(template: PaperTemplate, questions: QuestionWithSource[]): PaperSection[] {
-  const assigned = new Set<string>();
-  const sections = template.config.sections.map((section) => {
-    const questionIds = questions.filter((question) => !assigned.has(question.id) && section.acceptedTypes.includes(question.type)).map((question) => question.id);
-    questionIds.forEach((id) => assigned.add(id));
-    return { ...section, scoreSequence: section.scoreSequence ? [...section.scoreSequence] : undefined, questionIds };
-  });
-  const remaining = questions.filter((question) => !assigned.has(question.id)).map((question) => question.id);
-  if (remaining.length) sections.at(-1)?.questionIds.push(...remaining);
+  const sections: PaperSection[] = template.config.sections.map(section => ({
+    ...section, scoreSequence: section.scoreSequence ? [...section.scoreSequence] : undefined, questionIds: [],
+  }));
+  for (const group of materialGroups(questions)) {
+    const byTask = template.config.byTeachingTask;
+    const index = byTask ? teachingSectionIndex(group, template.subject, template.stage) :
+      sections.findIndex(section => section.id !== "material-mixed" && group.every(q => section.acceptedTypes.includes(q.type)));
+    let section: PaperSection | undefined = sections[index];
+    if (!section && group.length > 1) {
+      section = sections.find(s => s.id === "material-mixed");
+      if (!section) {
+        section = { id: "material-mixed", title: "材料综合题", scoreDetail: "", defaultScore: 0,
+          acceptedTypes: ["single", "multiple", "fill", "answer"], questionIds: [] };
+        sections.push(section);
+      }
+    }
+    (section ?? sections.at(-1))?.questionIds.push(...group.map(q => q.id));
+  }
   return sections;
 }
 
@@ -373,19 +387,24 @@ export function normalizePaperSettings(value: Record<string, unknown>, questions
   const fallbackTemplate = presetPaperTemplates.find((template) => template.id === "preset-homework")!;
   const candidateSections = Array.isArray(value.sections) ? value.sections as PaperSection[] : [];
   const knownIds = new Set(questions.map((question) => question.id));
+  const assigned = new Set<string>();
+  const selections = value.partSelections && typeof value.partSelections === "object" ? Object.entries(value.partSelections) : [];
+  const partSelections = Object.fromEntries(selections.filter(([id, keys]) => knownIds.has(id) && Array.isArray(keys) &&
+    keys.length > 0 && keys.length <= 40 && keys.every(key => typeof key === "string" && /^\d{1,2}(?:\.\d{1,2})?$/.test(key))));
   const sections = candidateSections.length ? candidateSections.map((section) => ({
     ...section,
     acceptedTypes: Array.isArray(section.acceptedTypes) ? section.acceptedTypes : ["single", "multiple", "fill", "answer"] as QuestionType[],
-    questionIds: Array.isArray(section.questionIds) ? section.questionIds.filter((id) => knownIds.has(id)) : [],
+    questionIds: Array.isArray(section.questionIds) ? section.questionIds.filter(id => knownIds.has(id) && !assigned.has(id) && assigned.add(id)) : [],
     defaultScore: Number(section.defaultScore) || 0,
   })) : sectionsFromTemplate(fallbackTemplate, questions);
   const placed = new Set(sections.flatMap((section) => section.questionIds));
-  const remaining = questions.filter((question) => !placed.has(question.id)).map((question) => question.id);
+  const remaining = [...knownIds].filter(id => !placed.has(id));
   if (remaining.length) sections.at(-1)?.questionIds.push(...remaining);
   return {
+    partSelections,
     templateId: typeof value.templateId === "string" ? value.templateId : fallbackTemplate.id,
-    subject: typeof value.subject === "string" ? value.subject : questions[0]?.source.subject ?? "数学",
-    stage: value.stage === "primary" || value.stage === "high" ? value.stage : "middle",
+    subject: canonicalEducationSubject(value.subject) ?? (typeof value.subject === "string" ? value.subject : questions[0]?.source.subject ?? "数学"),
+    stage: isEducationStage(value.stage) ? value.stage : stageFromGrade(questions[0]?.source.grade),
     showAnswers: Boolean(value.showAnswers),
     answerSpaces: value.answerSpaces && typeof value.answerSpaces === "object" ? value.answerSpaces as Record<string, number> : {},
     assetLayouts: value.assetLayouts && typeof value.assetLayouts === "object" ? value.assetLayouts as Record<string, PaperAssetLayout> : {},

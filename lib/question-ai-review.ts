@@ -44,7 +44,7 @@ export function createQuestionReview(question: Question, raw: Record<string, unk
 /** Only saved content; provenance pages and old AI verdicts are not review evidence. */
 export function questionReviewText(question: Question) {
   let answerIndex = 0;
-  return JSON.stringify({ number: question.number, type: question.type, stem: question.stem,
+  return JSON.stringify({ number: question.number, ...(question.sourceLabel ? { sourceLabel: question.sourceLabel } : {}), type: question.type, stem: question.stem,
     options: question.options ?? [], answer: question.answer, analysis: question.analysis,
     assets: question.assets.map(({ role, kind, label }, index) => ({ index: index + 1, role, kind, label,
       ...(role === "answer" ? { analysisMarker: `[[image:${++answerIndex}]]` } : {}) })),
@@ -54,7 +54,7 @@ export function questionReviewText(question: Question) {
 }
 
 export function questionReviewContentKey(question: Question) {
-  return JSON.stringify({ number: question.number, type: question.type, stem: question.stem,
+  return JSON.stringify({ number: question.number, ...(question.sourceLabel ? { sourceLabel: question.sourceLabel } : {}), type: question.type, stem: question.stem,
     options: question.options ?? [], answer: question.answer, analysis: question.analysis, page: question.page,
     assets: question.assets.map(({ page, role, kind, label, bbox }) => ({ page, role, kind, label, bbox })), missingImages: question.missingImages ?? [] });
 }

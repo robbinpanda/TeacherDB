@@ -1,4 +1,4 @@
-import { isEducationStage, canonicalEducationSubject, type EducationStage } from "./education-taxonomy.ts";
+import { isEducationStage, canonicalEducationSubject, gradeStageRules, type EducationStage } from "./education-taxonomy.ts";
 
 export type EducationScope = { subject: string; stage: EducationStage };
 export const defaultEducationScope: EducationScope = { subject: "数学", stage: "middle" };
@@ -25,14 +25,25 @@ export function requestEducationScope(request: Request): EducationScope {
 
 /** Same classification as stageFromGrade, including legacy records without a grade. */
 export function documentStageSql(alias = "d") {
-  return `CASE WHEN ${alias}.grade LIKE '%高%' THEN 'high'
-    WHEN ${alias}.grade LIKE '%初%' OR ${alias}.grade LIKE '%中学%' OR ${alias}.grade LIKE '%初中%'
-      OR ${alias}.grade LIKE '%七%' OR ${alias}.grade LIKE '%八%' OR ${alias}.grade LIKE '%九%' THEN 'middle'
-    WHEN ${alias}.grade LIKE '%小学%' OR ${alias}.grade LIKE '%一%' OR ${alias}.grade LIKE '%二%'
-      OR ${alias}.grade LIKE '%三%' OR ${alias}.grade LIKE '%四%' OR ${alias}.grade LIKE '%五%' OR ${alias}.grade LIKE '%六%' THEN 'primary'
-    ELSE 'middle' END`;
+  const rules = gradeStageRules.map(({ stage, contains, prefixes = [] }) => {
+    const conditions = [
+      ...contains.map(term => `${alias}.grade LIKE '%${term}%'`),
+      ...prefixes.map(prefix => `TRIM(${alias}.grade) GLOB '${prefix}*'`),
+    ];
+    return `WHEN ${conditions.join(" OR ")} THEN '${stage}'`;
+  });
+  return `CASE ${rules.join(" ")} ELSE 'middle' END`;
 }
 
+function subjectSql(expression: string) {
+  return `CASE TRIM(COALESCE(NULLIF(${expression}, ''), '数学'))
+    WHEN '计算机' THEN '信息技术' WHEN '信息科技' THEN '信息技术' WHEN '政治' THEN '思想政治'
+    WHEN '体育' THEN '体育与健康' WHEN '生物学' THEN '生物' ELSE TRIM(COALESCE(NULLIF(${expression}, ''), '数学')) END`;
+}
+
+export function documentSubjectSql(alias = "d") { return subjectSql(alias + ".subject"); }
+export function paperSubjectSql(alias = "p") { return subjectSql(`json_extract(${alias}.settings_json, '$.subject')`); }
+
 export function documentScopeSql(scope?: EducationScope, alias = "d") {
-  return scope ? { sql: ` AND COALESCE(NULLIF(${alias}.subject, ''), '数学') = ? AND (${documentStageSql(alias)}) = ?`, params: [scope.subject, scope.stage] } : { sql: "", params: [] as string[] };
+  return scope ? { sql: ` AND (${documentSubjectSql(alias)}) = ? AND (${documentStageSql(alias)}) = ?`, params: [canonicalEducationSubject(scope.subject) ?? scope.subject, scope.stage] } : { sql: "", params: [] as string[] };
 }

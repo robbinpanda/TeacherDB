@@ -34,7 +34,7 @@ export function TeachingDraft({ subject, stage, tags, onCreate }: { subject: str
     finally { setBusy(false); }
   }
   return <section className="teaching-draft card"><h2>出一份周测</h2><label>章节或知识点<input value={topic} onChange={e => setTopic(e.target.value)} placeholder="例如：平面向量" /></label>
-    <label>知识点<select value={tag} onChange={e => setTag(e.target.value)}><option value="">全部知识点</option>{tags.map(name => <option key={name}>{name}</option>)}</select></label>
+    <label>教学标签<select value={tag} onChange={e => setTag(e.target.value)}><option value="">全部标签</option>{tags.map(name => <option key={name}>{name}</option>)}</select></label>
     <label>题量<input type="number" min={1} max={50} value={count} onChange={e => setCount(Number(e.target.value))} /></label>
     <label>近期使用<select value={days} onChange={e => setDays(e.target.value)}><option value="0">不限</option><option value="7">排除近 7 天</option><option value="30">排除近 30 天</option><option value="90">排除近 90 天</option></select></label>
     <button className="btn btn-primary" disabled={busy || count < 1 || count > 50} onClick={() => void create()}>{busy ? "正在选题…" : "生成周测草稿"}</button>{message && <p role="status">{message}</p>}</section>;

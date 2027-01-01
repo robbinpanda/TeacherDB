@@ -1,4 +1,4 @@
-import { requestEducationScope, documentScopeSql } from "../../../../../lib/education-scope";
+import { documentSubjectSql, requestEducationScope, documentScopeSql } from "../../../../../lib/education-scope";
 import { sqliteTransaction } from "../../../../../db";
 import { ensureDatabase } from "../../../../../db/bootstrap";
 import { normalizeQuestionIds, QuestionBulkActionError } from "../../../../../lib/question-bulk-actions";
@@ -16,7 +16,7 @@ export async function PATCH(request: Request) {
     const filter = documentScopeSql(scope);
     const changed = sqliteTransaction((sqlite) => {
       if (folderId) {
-        const folder = sqlite.prepare("SELECT id FROM question_folders WHERE id = ? AND owner_id = ? AND subject = ? AND stage = ?").get(folderId, ownerId, scope.subject, scope.stage);
+        const folder = sqlite.prepare(`SELECT id FROM question_folders f WHERE id = ? AND owner_id = ? AND (${documentSubjectSql("f")}) = ? AND stage = ?`).get(folderId, ownerId, scope.subject, scope.stage);
         if (!folder) throw Object.assign(new Error("目标文件夹不存在"), { status: 404 });
       }
       const placeholders = ids.map(() => "?").join(",");

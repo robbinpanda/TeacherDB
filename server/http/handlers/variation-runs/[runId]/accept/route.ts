@@ -1,3 +1,4 @@
+import { replaceParts } from "../../../../../../db/question-parts";
 import { getSqlite, sqliteTransaction } from "../../../../../../db";
 import { ensureDatabase } from "../../../../../../db/bootstrap";
 import { stageFromGrade } from "../../../../../../lib/education-taxonomy";
@@ -217,6 +218,7 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
           review.score === null ? 0.85 : review.score / 100, source.folderId, source.id,
           `${run.difficulty}:${variation.changeNote}`, review.status, JSON.stringify(review), timestamp, timestamp,
         );
+        replaceParts(transaction, questionId, variation.stem, variation.parts);
         for (const tag of variation.tags) {
           transaction.prepare("INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, ?)")
             .run(crypto.randomUUID(), tag, timestamp);

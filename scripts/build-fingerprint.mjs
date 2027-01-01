@@ -8,7 +8,7 @@ export async function buildFingerprint(root) {
     for (const entry of await readdir(path.join(root, directory), { withFileTypes: true }).catch(() => [])) {
       const relative = path.join(directory, entry.name);
       if (entry.isDirectory()) await walk(relative);
-      else if (/\.(tsx?|jsx?|mjs|css|json|svg|png|webp)$/.test(entry.name)) files.push(relative);
+      else if (/\.(tsx?|jsx?|mjs|css|json|svg|png|webp|csv)$/.test(entry.name)) files.push(relative);
     }
   }
   for (const directory of ["app", "components", "lib", "db", "server", "public"]) await walk(directory);

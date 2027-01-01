@@ -1,3 +1,6 @@
+import { needsStructureReview } from "../../lib/structure-review";
+import { readParts, replaceParts } from "../../db/question-parts";
+import { attributePartVocabulary, isEvidenceTag, partSpans, tagAllowed, tagEvidence, validParts } from "../../lib/question-parts";
 import { result } from "../core/result";
 import sharp from "sharp";
 import { getSqlite, sqliteTransaction } from "../../db";
@@ -14,9 +17,17 @@ import { extractionConfidence } from "../../lib/extraction-confidence";
 import { questionReviewContentKey } from "../../lib/question-ai-review";
 import { loadQuestionForAiReview, reviewExtractedQuestion } from "./question-ai-review";
 import { automaticAiReviewEnabled } from "../../lib/ai-review-settings";
+import { answerValues, mergeAnswerDraft, validAnswerValues, type AnswerConflict } from "../../lib/answer-version";
 
 
 class QuestionIntegrityError extends Error {}
+class AnswerConflictError extends Error {
+  readonly conflict: AnswerConflict;
+  constructor(conflict: AnswerConflict) {
+    super("答案或解析已被其他操作修改，草稿仍保留。请对照最新内容后再保存。");
+    this.conflict = conflict;
+  }
+}
 
 function safeBox(box: BoundingBox): BoundingBox {
   const x = Math.max(0, Math.min(99.9, Number(box.x) || 0));
@@ -33,17 +44,25 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
   await ensureDatabase();
   const validationError = validateQuestionPayload(value);
   if (validationError) return result({ error: validationError }, { status: 400 });
-  const payload = asQuestionPayload(value);
+  const { answerBase, ...draft } = value;
+  if ((answerBase !== undefined && !validAnswerValues(answerBase)) ||
+      (draft.updatedAt !== undefined && (typeof draft.updatedAt !== "string" || !draft.updatedAt || draft.updatedAt.length > 100))) {
+    return result({ error: "答案版本格式无效，请刷新题目后再试" }, { status: 400 });
+  }
+  const payload = asQuestionPayload(draft);
   const sqlite = getSqlite();
   const ownedQuestion = sqlite.prepare(
-    `SELECT q.document_id AS documentId, d.subject, d.grade, d.source_removed_at AS sourceRemovedAt FROM questions q
+    `SELECT q.document_id AS documentId, q.answer, q.analysis, q.updated_at AS updatedAt, d.subject, d.grade, d.source_removed_at AS sourceRemovedAt FROM questions q
        JOIN documents d ON d.id = q.document_id
       WHERE q.id = ? AND d.owner_id = ?`,
-  ).get(questionId, ownerId) as { documentId: string; subject: string | null; grade: string | null; sourceRemovedAt: string | null } | undefined;
+  ).get(questionId, ownerId) as { documentId: string; answer: string; analysis: string; updatedAt: string; subject: string | null; grade: string | null; sourceRemovedAt: string | null } | undefined;
   if (!ownedQuestion) return result({ error: "题目不存在" }, { status: 404 });
   if (ownedQuestion.sourceRemovedAt) {
     return result({ error: "原试卷已删除，保留的题目只能查看和导出，无法继续修改" }, { status: 409 });
   }
+  // Older clients have no base copy. Still detect edits made during asynchronous crop preparation.
+  const base = answerBase ?? (payload.updatedAt === undefined || payload.updatedAt === ownedQuestion.updatedAt
+    ? answerValues(ownedQuestion) : undefined);
   if (!new Set(["pending", "approved", "needs_attention"]).has(payload.status)) {
     return result({ error: "非法审核状态" }, { status: 400 });
   }
@@ -62,10 +81,37 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
     reviewIntegrity.reviewReady = reviewIntegrity.pagesComplete && reviewIntegrity.questionsComplete;
     if (!reviewIntegrity.reviewReady) return result({ error: integrityError(reviewIntegrity) }, { status: 409 });
   }
-  const tagNames = Array.from(new Set(payload.tags.map((tag) => tag.trim()).filter(Boolean)));
+  let tagNames = Array.from(new Set(payload.tags.map((tag) => tag.trim()).filter(Boolean)));
   const allowedTags = new Set((await getTagCatalog(ownerId, ownedQuestion.subject || "数学", stageFromGrade(ownedQuestion.grade))).map((item) => item.name));
-  const unknownTags = tagNames.filter((tag) => !allowedTags.has(tag));
-  if (unknownTags.length) return result({ error: `请先把标签加入当前学科标签库：${unknownTags.join("、")}` }, { status: 400 });
+  payload.parts ??= readParts(sqlite, [questionId]).get(questionId) ?? [];
+  if (!validParts(payload.stem, payload.parts)) return result({ error: "小问与题干不一致，请重新核对" }, { status: 400 });
+  const spans = partSpans(payload.stem);
+  const evidence = tagEvidence(payload);
+  const unknownTags: { tag: string; partKey?: string }[] = tagNames
+    .filter(tag => !tagAllowed(tag, allowedTags, evidence, true)).map(tag => ({ tag }));
+  for (const [index, part] of payload.parts.entries()) {
+    const partEvidence = tagEvidence(payload, spans[index]);
+    for (const tag of part.tags) {
+      if (!tagAllowed(tag, allowedTags, partEvidence, true)) unknownTags.push({ tag, partKey: part.key });
+    }
+  }
+  if (unknownTags.some(({ tag }) => isEvidenceTag(tag))) return result({ error: "词汇或词组必须逐字出现在该问或共用材料中，文内高频须满足正文统计条件。" }, { status: 400 });
+  // A textbook or subject change can remove a tag from the catalog. Only
+  // keep it on the exact saved question or part, never on a sibling or parent.
+  const unregistered = (saved: Question) => unknownTags.filter(({ tag, partKey }) => {
+    const existing = partKey === undefined ? saved.tags : saved.parts?.find(part => part.key === partKey)?.tags;
+    return !existing?.includes(tag);
+  });
+  if (unknownTags.length) {
+    const saved = loadQuestionForAiReview(ownerId, questionId)?.question;
+    if (!saved) return result({ error: "题目不存在" }, { status: 404 });
+    const invalid = unregistered(saved);
+    if (invalid.length) return result({ error: `请先把标签加入当前学科标签库：${invalid.map(item => item.tag).join("、")}` }, { status: 400 });
+  }
+  const attributed = attributePartVocabulary(payload, tagNames, payload.parts);
+  tagNames = attributed.tags;
+  payload.tags = tagNames;
+  payload.parts = attributed.parts;
   const requestedRegions = payload.regions ?? [];
   const preparedRegions: Array<{ page: number; pageId: string; bbox: BoundingBox; position: number }> = [];
   try {
@@ -130,6 +176,14 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
         throw new QuestionIntegrityError("原试卷已删除或题目已不存在，不能保存本次修改");
       }
       const before = loadQuestionForAiReview(ownerId, questionId)?.question;
+      if (!before) throw new QuestionIntegrityError("题目已不存在，不能保存本次修改");
+      // An edit during asynchronous crop preparation may have removed the old tag.
+      if (unregistered(before).length) throw new QuestionIntegrityError("原标签已被其他操作移除，请刷新后重新核对");
+      const merged = mergeAnswerDraft(payload, before, base);
+      if (merged.conflicts.length) throw new AnswerConflictError({
+        current: { ...answerValues(before), updatedAt: before.updatedAt }, fields: merged.conflicts,
+      });
+      Object.assign(payload, merged.values);
       const reviewEnabled = automaticAiReviewEnabled(ownerId);
       if (!reviewEnabled) {
         payload.needsHumanReview = false;
@@ -144,7 +198,7 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
         transaction.prepare("UPDATE questions SET ai_review_json=? WHERE id=?").run(JSON.stringify(nextReview), questionId);
       }
       const issues = transaction.prepare("SELECT missing_images_json AS issues, extraction_issues_json AS extractionIssues, confidence, needs_human_review AS needsHumanReview FROM questions WHERE id=?").get(questionId) as { issues: string; extractionIssues: string; confidence: number; needsHumanReview: number };
-      if (reviewEnabled && issues.extractionIssues !== "[]" && payload.extractionIssuesResolved !== true) {
+      if (issues.extractionIssues !== "[]" && payload.extractionIssuesResolved !== true && (reviewEnabled || needsStructureReview(JSON.parse(issues.extractionIssues)))) {
         if (payload.status === "approved") throw new QuestionIntegrityError("本题仍有识别异常，请对照原卷修正并标记已核对后再入库");
         payload.needsHumanReview = true;
         payload.status = "needs_attention";
@@ -225,6 +279,8 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
       } else {
         transaction.prepare("DELETE FROM question_assets WHERE question_id = ?").run(questionId);
       }
+      if (payload.sourceLabel !== undefined) transaction.prepare("UPDATE questions SET source_label=? WHERE id=?").run(payload.sourceLabel, questionId);
+      replaceParts(transaction, questionId, payload.stem, payload.parts);
       transaction.prepare("DELETE FROM question_tags WHERE question_id = ?").run(questionId);
       for (const name of tagNames) {
         transaction.prepare("INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, ?)").run(crypto.randomUUID(), name, timestamp);
@@ -247,6 +303,9 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
     });
   } catch (error) {
     await Promise.allSettled(preparedAssets.map((prepared) => deleteFile(prepared.cropKey)));
+    if (error instanceof AnswerConflictError) {
+      return result({ error: error.message, code: "answer_conflict", answerConflict: error.conflict }, { status: 409 });
+    }
     const duplicateNumber = typeof error === "object" && error !== null && "code" in error
       && String(error.code).includes("SQLITE_CONSTRAINT_UNIQUE");
     const integrityConflict = error instanceof QuestionIntegrityError;
@@ -267,6 +326,10 @@ export async function saveQuestion(ownerId: string, questionId: string, value: R
   return result({
     question: {
       ...payload,
+      updatedAt: savedReview?.updatedAt ?? timestamp,
+      answer: savedReview?.answer ?? payload.answer,
+      analysis: savedReview?.analysis ?? payload.analysis,
+      sourceLabel: savedReview?.sourceLabel ?? payload.sourceLabel,
       aiReview: savedReview?.aiReview ?? null,
       status: savedReview?.status ?? payload.status,
       imageIssuesResolved: false,

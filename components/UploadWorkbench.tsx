@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, LibraryBig, FileText, LoaderCircle, Plus, UploadCloud, X } from "lucide-react";
-import { educationStages, gradesByStage, stageFromGrade, stageLabel } from "../lib/education-taxonomy";
+import { canonicalEducationSubject, educationStages, gradesByStage, stageFromGrade, stageLabel } from "../lib/education-taxonomy";
 import { createDynamicConcurrencyController, DEFAULT_UPLOAD_CONCURRENCY, MAX_UPLOAD_CONCURRENCY } from "../lib/upload-concurrency";
 import { useEducationScope } from "./AppShell";
 import { fetchUploadJson } from "../lib/upload-request";
@@ -74,7 +74,7 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
   useEffect(() => {
     let stale = false;
     void readPendingUploads().then(items => {
-      if (!stale) setRecoverable(items.filter(item => item.metadata.subject === subject && stageFromGrade(item.metadata.grade) === stage));
+      if (!stale) setRecoverable(items.filter(item => canonicalEducationSubject(item.metadata.subject) === subject && stageFromGrade(item.metadata.grade) === stage));
     }).catch(() => undefined);
     return () => { stale = true; };
   }, [subject, stage]);
@@ -109,7 +109,9 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
   const [modelSaving, setModelSaving] = useState(false);
   const [modelFeedback, setModelFeedback] = useState("");
   const [modelError, setModelError] = useState(false);
-  const [teachingProfile, setTeachingProfile] = useState({ region: "全国", textbook: "", grades: [] as string[] });
+  const [loadedProfile, setTeachingProfile] = useState({ subject, stage, region: "全国", textbook: "", grades: [] as string[] });
+  const teachingProfile = loadedProfile.subject === subject && loadedProfile.stage === stage
+    ? loadedProfile : { region: "全国", textbook: "", grades: [] };
   const [uploadGrade, setUploadGrade] = useState("");
   const profileGrade = teachingProfile.grades.find((grade) => gradesByStage[stage].includes(grade));
   const effectiveGrade = gradesByStage[stage].includes(uploadGrade) ? uploadGrade : profileGrade ?? educationStages.find((item) => item.value === stage)?.defaultGrade ?? "九年级";
@@ -120,7 +122,7 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
     sourceYear: "",
     sourceExamType: "",
     sourceRegion: teachingProfile.region === "全国" ? "" : teachingProfile.region,
-    sourceTextbook: teachingProfile.textbook,
+    sourceTextbook: teachingProfile.textbook === "其他版本" ? "" : teachingProfile.textbook,
     sourceSchool: "",
   };
   const uploadDisabled = batchActive || modelLoading || modelSaving;
@@ -139,11 +141,12 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
 
   useEffect(() => {
     let cancelled = false;
-    void fetch("/api/teacher-profile", { cache: "no-store" })
+    void fetch(`/api/teacher-profile?${new URLSearchParams({ subject, stage })}`, { cache: "no-store" })
       .then(async (response) => response.ok ? response.json() : null)
       .then((result: { profile?: { region?: string; textbook?: string; grades?: string[] } } | null) => {
         if (cancelled || !result?.profile) return;
         setTeachingProfile({
+          subject, stage,
           region: result.profile.region ?? "全国",
           textbook: result.profile.textbook ?? "",
           grades: Array.isArray(result.profile.grades) ? result.profile.grades : [],
@@ -151,7 +154,7 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, []);
+  }, [subject, stage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -486,7 +489,7 @@ export function UploadWorkbench({ open, onOpenChange: setOpen }: { open: boolean
           <button type="button" className="wb-button" aria-pressed={importKind === "images"} disabled={uploadInBrowser || imageBusy} onClick={() => { setImportKind("images"); setFileError(""); }}>图片组卷</button>
         </div>
         {importKind === "images" ? <div className="wb-field wb-import-upload">
-          <label htmlFor="image-paper-title">试卷名称</label><input id="image-paper-title" value={imageTitle} maxLength={160} placeholder="例如：九年级数学周练" disabled={uploadInBrowser || imageBusy} onChange={event => setImageTitle(event.target.value)} />
+          <label htmlFor="image-paper-title">试卷名称</label><input id="image-paper-title" value={imageTitle} maxLength={160} placeholder={`例如：${effectiveGrade}${subject}周练`} disabled={uploadInBrowser || imageBusy} onChange={event => setImageTitle(event.target.value)} />
           <ImagePaperInput pages={imagePages} onChange={setImagePages} disabled={uploadInBrowser} onBusy={setImageBusy} onError={setFileError} />
           {fileError && <p role="alert" className="wb-field-error">{fileError}</p>}
         </div> : <div className="wb-field wb-import-upload"><span>PDF 或 Word 文件</span>
